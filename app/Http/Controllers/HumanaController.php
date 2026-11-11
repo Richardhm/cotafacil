@@ -72,8 +72,12 @@ class HumanaController extends Controller
                 'coparticipacao'       => $tabela->coparticipacao,
                 'coparticipacao_label' => self::LABELS_COPAY[$tabela->coparticipacao],
                 'registro_ans'         => $tabela->registro_ans,
-                'vigencia_inicio'      => $tabela->vigencia_inicio?->format('d/m/Y'),
-                'vigencia_fim'         => $tabela->vigencia_fim?->format('d/m/Y'),
+                // Vigência exibida = mês corrente, calculada sozinha (a tabela da Humana
+                // é mensal; a coluna do banco vira só o "tem vigência?" — acabou o
+                // UPDATE mensal e a data na mão nos blades). Fuso de Brasília pra não
+                // virar o mês 3h mais cedo (app roda em UTC).
+                'vigencia_inicio'      => $tabela->vigencia_inicio ? now('America/Sao_Paulo')->startOfMonth()->format('d/m/Y') : null,
+                'vigencia_fim'         => $tabela->vigencia_fim ? now('America/Sao_Paulo')->endOfMonth()->format('d/m/Y') : null,
                 'precos'               => $precos,
             ];
         })->values();
@@ -155,6 +159,7 @@ class HumanaController extends Controller
             'produto'        => 'nullable|in:todos,saude,essencial,pleno',
             'comparativo'    => 'nullable|boolean',
             'completo'       => 'nullable|boolean',
+            'desconto'       => 'nullable|boolean',   // 0 = documento sem promoção/desconto (flag da tela)
         ]);
 
         $plano = HumanaPlano::where('ativo', true)->findOrFail($dados['plano_id']);
@@ -172,7 +177,10 @@ class HumanaController extends Controller
 
         // Promoções vigentes (humana_promocoes): no documento de UMA copay entra
         // só a promo daquela copay; comparativo/completo mostram as duas.
-        $promocoes = HumanaPromocao::daContratacao($plano->contratacao);
+        // Flag "Com promoção/desconto" desmarcada na tela (pedido da Evelly, 11/11/2026):
+        // o documento sai sem a faixa de promoção e sem as linhas "com desconto".
+        $comDesconto = (bool) ($dados['desconto'] ?? true);
+        $promocoes = $comDesconto ? HumanaPromocao::daContratacao($plano->contratacao) : collect();
         $promosDoc = function (?string $copay) use ($promocoes) {
             return $promocoes
                 ->filter(fn ($p) => $p->coparticipacao === null || $copay === null || $p->coparticipacao === $copay)

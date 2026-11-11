@@ -176,6 +176,33 @@ class HumanaModuleTest extends TestCase
         $this->assertStringStartsWith('%PDF', $resposta->getContent());
     }
 
+    public function test_flag_desconto_desmarcada_tira_as_promocoes_do_documento(): void
+    {
+        $this->prepararCatalogo();
+        $user = $this->usuarioComAssinatura();
+        $this->liberarHumana($user);
+
+        // Captura o que o controller entrega a view (o PDF e binario, nao da para ler o texto)
+        $promosRecebidas = [];
+        view()->composer(['humana.pdf', 'humana.pdf-comparativo', 'humana.pdf-completo'], function ($view) use (&$promosRecebidas) {
+            $promosRecebidas[] = $view->getData()['promocoes'];
+        });
+        $base = ['plano_id' => 1, 'acomodacao' => 'enfermaria', 'coparticipacao' => 'completa', 'faixas' => [1 => 1], 'tipo_documento' => 'pdf'];
+
+        // Sem a flag (ou flag = 1): comportamento de sempre, as promocoes da copay entram
+        $this->actingAs($user)->post('/humanas/gerar', $base)->assertOk();
+        $this->assertNotEmpty($promosRecebidas[0]);
+
+        // Flag = 0 (pedido da Evelly): documento simples, comparativo e completo saem sem promocao
+        $this->actingAs($user)->post('/humanas/gerar', $base + ['desconto' => 0])->assertOk();
+        $this->actingAs($user)->post('/humanas/gerar', $base + ['desconto' => 0, 'comparativo' => 1])->assertOk();
+        $this->actingAs($user)->post('/humanas/gerar', $base + ['desconto' => 0, 'completo' => 1])->assertOk();
+        $this->assertCount(4, $promosRecebidas);
+        $this->assertSame([], $promosRecebidas[1]);
+        $this->assertSame([], $promosRecebidas[2]);
+        $this->assertSame([], $promosRecebidas[3]);
+    }
+
     public function test_gerar_com_produto_unico_e_comparativo(): void
     {
         $this->prepararCatalogo();

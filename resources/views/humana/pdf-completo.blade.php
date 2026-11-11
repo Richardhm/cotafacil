@@ -76,7 +76,8 @@
         @foreach ($ansPorAcomodacao as $acomLabel => $ans)
             ANS {{ $acomLabel }}: {{ $ans }} @if (!$loop->last) &nbsp;•&nbsp; @endif
         @endforeach
-        @if ($tabela->vigencia_inicio) &nbsp;•&nbsp; Vigência {{ $tabela->vigencia_inicio->format('d/m/Y') }} a {{ $tabela->vigencia_fim->format('d/m/Y') }} @endif
+        {{-- Vigência = mês corrente, calculada sozinha (ver pdf.blade.php) --}}
+        @if ($tabela->vigencia_inicio) &nbsp;•&nbsp; Vigência {{ now('America/Sao_Paulo')->startOfMonth()->format('d/m/Y') }} a {{ now('America/Sao_Paulo')->endOfMonth()->format('d/m/Y') }} @endif
     </div>
 </div>
 

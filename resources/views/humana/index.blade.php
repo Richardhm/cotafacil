@@ -191,6 +191,10 @@
         let selAcomodacao = null;         // pill ativa
         let selCopay = null;              // pill ativa
         let selProduto = 'todos';         // pill ativa: todos | saude | essencial | pleno
+        // Pedido da Evelly (11/11/2026): promoção/desconto opcional na cotação, como a
+        // flag de desconto do Hapvida. Desmarcado = tela e documento saem sem a faixa
+        // de promoção e sem as linhas "com desconto". Vale para a sessão, não é salvo.
+        let comDesconto = true;
 
         const PRODUTOS = [
             ['todos', 'Todos'],
@@ -332,10 +336,17 @@
                     html += pillHtml(valor === selProduto, rotulo, 'produto', valor);
                 });
             }
+            // Flag de promoção/desconto (só aparece quando há promoção vigente)
+            const temPromo = (planoAtual.promocoes || []).some(p =>
+                p.coparticipacao === null || p.coparticipacao === selCopay);
+            if (temPromo) {
+                html += '<label class="ml-2 inline-flex items-center gap-1 text-xs font-bold cursor-pointer select-none">' +
+                        '<input type="checkbox" id="chk-desconto" class="rounded"' + (comDesconto ? ' checked' : '') + '> Com promoção/desconto</label>';
+            }
             html += '</div>';
 
-            // Promoções vigentes que valem para a copay selecionada
-            const promos = (planoAtual.promocoes || []).filter(p =>
+            // Promoções vigentes que valem para a copay selecionada (nenhuma se a flag está desmarcada)
+            const promos = !comDesconto ? [] : (planoAtual.promocoes || []).filter(p =>
                 p.coparticipacao === null || p.coparticipacao === selCopay);
             promos.forEach(p => {
                 html += '<div class="promo-humana mb-2 px-3 py-2 rounded bg-orange-400 text-white font-bold text-sm">' +
@@ -466,6 +477,11 @@
                 renderizar();   // instantâneo: os preços já estão no cliente
             });
 
+            $('#chk-desconto').on('change', function () {
+                comDesconto = this.checked;
+                renderizar();
+            });
+
             $('#btn-gerar-pdf').on('click', function (e) { e.preventDefault(); gerarDocumento('pdf', false, false); });
             $('#btn-gerar-jpg').on('click', function (e) { e.preventDefault(); gerarDocumento('jpg', false, false); });
             $('#btn-comparativo-pdf').on('click', function (e) { e.preventDefault(); gerarDocumento('pdf', true, false); });
@@ -499,6 +515,7 @@
                     produto: selProduto,
                     comparativo: comparativo ? 1 : 0,
                     completo: completo ? 1 : 0,
+                    desconto: comDesconto ? 1 : 0,
                     faixas: faixas,
                 },
                 headers: { 'X-CSRF-TOKEN': CSRF },

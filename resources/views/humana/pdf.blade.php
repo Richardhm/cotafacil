@@ -75,7 +75,8 @@
         Coparticipação: <b style="color:#fff">{{ $copayLabel }}</b><br>
         Abrangência: {{ $plano->abrangencia }}
         @if ($tabela->registro_ans) &nbsp;•&nbsp; ANS nº {{ $tabela->registro_ans }} @endif
-        @if ($tabela->vigencia_inicio) &nbsp;•&nbsp; Vigência {{ $tabela->vigencia_inicio->format('d/m/Y') }} a {{ $tabela->vigencia_fim->format('d/m/Y') }} @endif
+        {{-- Vigência = mês corrente, calculada sozinha (pedido do Richard 03/11: tabela da Humana é mensal e ninguém mais atualiza data na mão) --}}
+        @if ($tabela->vigencia_inicio) &nbsp;•&nbsp; Vigência {{ now('America/Sao_Paulo')->startOfMonth()->format('d/m/Y') }} a {{ now('America/Sao_Paulo')->endOfMonth()->format('d/m/Y') }} @endif
     </div>
 </div>
 
