@@ -2,15 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\PendingTeamUser;
 use App\Models\SubscriptionCharge;
-use App\Models\TipoPlano;
+use App\Services\TeamUserActivator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use App\Models\Assinatura;
-use App\Models\EmailAssinatura;
-use App\Models\User;
 use Efi\Exception\EfiException;
 use Efi\EfiPay;
 use Illuminate\Support\Facades\Log;
@@ -18,7 +14,9 @@ use Illuminate\Support\Facades\Log;
 
 class CallbackController extends Controller
 {
-    private $efi;
+    private $efi = null;
+
+    private array $efiOptions = [];
 
     public function __construct()
     {
@@ -36,7 +34,27 @@ class CallbackController extends Controller
             'debug'         => config('gerencianet.debug', false),
         ];
 
-        $this->efi = new EfiPay($options);
+        $this->efiOptions = $options;
+    }
+
+    /** SDK da Efi só quando uma rota precisa dele: o webhook PIX de equipe não deve cair se o SDK não subir. */
+    private function efi(): EfiPay
+    {
+        if ($this->efi === null) {
+            $this->efi = new EfiPay($this->efiOptions);
+        }
+
+        return $this->efi;
+    }
+
+    private function efiOuNull(): ?EfiPay
+    {
+        try {
+            return $this->efi();
+        } catch (\Throwable $e) {
+            Log::warning('Efi SDK indisponível no webhook: ' . $e->getMessage());
+            return null;
+        }
     }
 
     public function index()
@@ -51,7 +69,7 @@ class CallbackController extends Controller
                 'ip' => request()->ip(),
                 'user_agent' => request()->userAgent()
             ]);
-            $response = $this->efi->getNotification($params);
+            $response = $this->efi()->getNotification($params);
 
             \Log::channel('gerencianet')->debug("Resposta completa da API", [
                 'raw_response' => $response,
@@ -192,16 +210,16 @@ class CallbackController extends Controller
                     ->update(['status' => 'approved']);
 
                 if ($pixPendente && $pixPendente->tipo === 'team_user') {
-                    $pendings = PendingTeamUser::where('txid', $txid)
-                        ->where('status', 'pending')
-                        ->get();
+                    // Acha os pedidos pelo txid OU pela lista gravada no PIX (QR antigo pago),
+                    // inclusive os que o polling já marcou como 'expired': o dinheiro entrou.
+                    $pendings = TeamUserActivator::pendentesDoTxid($txid);
 
                     if ($pendings->isNotEmpty()) {
-                        DB::transaction(function () use ($pendings) {
-                            foreach ($pendings as $p) {
-                                $this->ativarTeamUser($p);
-                            }
-                        });
+                        try {
+                            (new TeamUserActivator($this->efiOuNull()))->ativarTodos($pendings);
+                        } catch (\Throwable $e) {
+                            Log::error("Webhook PIX {$txid}: ativação de equipe falhou: " . $e->getMessage());
+                        }
                     }
                 }
             }
@@ -210,53 +228,13 @@ class CallbackController extends Controller
         return response()->json(['success' => true], 200);
     }
 
-    private function ativarTeamUser(PendingTeamUser $pending): void
-    {
-        if ($pending->fresh()->status === 'paid') {
-            return;
-        }
-
-        $assinatura = Assinatura::findOrFail($pending->assinatura_id);
-
-        $novoUser = User::create([
-            'name'              => $pending->name,
-            'email'             => $pending->email,
-            'phone'             => $pending->phone,
-            'password'          => bcrypt('12345678'),
-            'email_verified_at' => now(),
-            'primeiro_acesso'   => 1,
-            'status'            => 1,
-        ]);
-
-        EmailAssinatura::create([
-            'assinatura_id'    => $assinatura->id,
-            'email'            => $pending->email,
-            'user_id'          => $novoUser->id,
-            'is_administrador' => false,
-        ]);
-
-        $precoExtra              = $assinatura->tipo_plano_id
-            ? (TipoPlano::find($assinatura->tipo_plano_id)?->valor_por_email ?? 29.90)
-            : 29.90;
-        $assinatura->emails_extra += 1;
-        $assinatura->preco_total  += $precoExtra;
-
-        if ($pending->inclui_ativacao_admin) {
-            $assinatura->status        = 'ativo';
-            $assinatura->trial_ends_at = null;
-            $assinatura->next_charge   = Carbon::now()->addMonth();
-        }
-
-        $assinatura->save();
-        $pending->update(['status' => 'paid']);
-    }
 
     public function processCharge(array $chargeEvent)
     {
         // Converter valores para decimal
         try {
             $params = ['id' => $chargeEvent['identifiers']['subscription_id']];
-            $chargeDetails = $this->efi->detailSubscription($params);
+            $chargeDetails = $this->efi()->detailSubscription($params);
 
             $value = $chargeDetails['data']['value'] / 100; // Valor em decimal
         } catch (\Exception $e) {

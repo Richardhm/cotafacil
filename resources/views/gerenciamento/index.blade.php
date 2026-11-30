@@ -494,6 +494,12 @@
                                 showStep('step-pix-cpf');
                                 el('pix-cpf-erro').textContent = 'PIX expirado. Tente novamente.';
                                 el('pix-cpf-erro').classList.remove('hidden');
+                            } else if (pd.erro) {
+                                // Pago, mas a ativação falhou no servidor: para de tentar e mostra o motivo
+                                stopPolling(); stopCountdown();
+                                showStep('step-pix-cpf');
+                                el('pix-cpf-erro').textContent = pd.erro;
+                                el('pix-cpf-erro').classList.remove('hidden');
                             }
                         } catch (_) {}
                     }, 5000);

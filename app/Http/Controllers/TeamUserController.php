@@ -6,31 +6,39 @@ use App\Models\Assinatura;
 use App\Models\EmailAssinatura;
 use App\Models\PendingTeamUser;
 use App\Models\PixPendente;
-use App\Models\TipoPlano;
 use App\Models\User;
-use Carbon\Carbon;
+use App\Services\TeamUserActivator;
 use Efi\EfiPay;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
 
 class TeamUserController extends Controller
 {
     private const PRECO_POR_USUARIO = 29.90;
 
-    private EfiPay $efi;
+    private ?EfiPay $efi = null;
 
-    public function __construct()
+    /** SDK da Efi criado só quando uma rota precisa dele (salvar/verificar não dependem do certificado). */
+    private function efi(): EfiPay
     {
-        $mode    = config('gerencianet.mode');
-        $options = [
-            'client_id'     => config("gerencianet.{$mode}.client_id"),
-            'client_secret' => config("gerencianet.{$mode}.client_secret"),
-            'certificate'   => base_path('certs/' . config("gerencianet.{$mode}.certificate_name")),
-            'sandbox'       => config('gerencianet.is_sandbox'),
-            'debug'         => false,
-        ];
-        $this->efi = new EfiPay($options);
+        if ($this->efi === null) {
+            $mode    = config('gerencianet.mode');
+            $options = [
+                'client_id'     => config("gerencianet.{$mode}.client_id"),
+                'client_secret' => config("gerencianet.{$mode}.client_secret"),
+                'certificate'   => base_path('certs/' . config("gerencianet.{$mode}.certificate_name")),
+                'sandbox'       => config('gerencianet.is_sandbox'),
+                'debug'         => false,
+            ];
+            $this->efi = new EfiPay($options);
+        }
+
+        return $this->efi;
+    }
+
+    private function activator(): TeamUserActivator
+    {
+        return new TeamUserActivator($this->efi());
     }
 
     // Salva usuário na fila (sem pagamento ainda)
@@ -50,6 +58,11 @@ class TeamUserController extends Controller
             ->where('status', 'pending')
             ->exists()) {
             return response()->json(['success' => false, 'error' => 'Este e-mail já está na fila de ativação.']);
+        }
+
+        // E-mail que já está em alguma equipe (inclusive inserido à mão pelo suporte)
+        if (EmailAssinatura::where('email', $request->email)->exists()) {
+            return response()->json(['success' => false, 'error' => 'Este e-mail já faz parte de uma equipe.']);
         }
 
         $assinatura = Assinatura::where('user_id', Auth::id())->firstOrFail();
@@ -165,20 +178,22 @@ class TeamUserController extends Controller
                 'solicitacaoPagador' => 'Ativação de equipe - CotaFácil',
             ];
 
-            $responsePix    = $this->efi->pixCreateImmediateCharge([], $body);
+            $responsePix    = $this->efi()->pixCreateImmediateCharge([], $body);
             $txid           = $responsePix['txid'];
-            $responseQrcode = $this->efi->pixGenerateQRCode(['id' => $responsePix['loc']['id']]);
+            $responseQrcode = $this->efi()->pixGenerateQRCode(['id' => $responsePix['loc']['id']]);
             $qrcode         = preg_replace('/^https?:\/\//', '', $responseQrcode['qrcode']);
 
             // Grava txid e define expires_at num único UPDATE (evita reset automático do MySQL)
             PendingTeamUser::whereIn('id', $pendentes->pluck('id'))
                 ->update(['txid' => $txid, 'expires_at' => now()->addMinutes(30)]);
 
+            // pending_ids: o pagamento deste QR ativa estes pedidos mesmo que outro QR seja gerado depois
             PixPendente::create([
-                'txid'    => $txid,
-                'status'  => 'pending',
-                'tipo'    => 'team_user',
-                'user_id' => Auth::id(),
+                'txid'        => $txid,
+                'status'      => 'pending',
+                'tipo'        => 'team_user',
+                'user_id'     => Auth::id(),
+                'pending_ids' => $pendentes->pluck('id')->map(fn ($id) => (int) $id)->all(),
             ]);
 
             return response()->json([
@@ -241,7 +256,7 @@ class TeamUserController extends Controller
                 'metadata' => ['notification_url' => config('gerencianet.notification_url')],
             ];
 
-            $response = $this->efi->createOneStepCharge([], $body);
+            $response = $this->efi()->createOneStepCharge([], $body);
 
             $status = $response['data']['status'] ?? '';
 
@@ -249,12 +264,8 @@ class TeamUserController extends Controller
                 return response()->json(['success' => false, 'error' => 'Pagamento recusado pela operadora.']);
             }
 
-            DB::transaction(function () use ($pendentes) {
-                foreach ($pendentes as $p) {
-                    $p->update(['payment_method' => 'cartao']);
-                    $this->ativarUsuario($p);
-                }
-            });
+            PendingTeamUser::whereIn('id', $pendentes->pluck('id'))->update(['payment_method' => 'cartao']);
+            $this->activator()->ativarTodos($pendentes);
 
             return response()->json(['success' => true]);
         } catch (\Exception $e) {
@@ -288,19 +299,21 @@ class TeamUserController extends Controller
                 'solicitacaoPagador' => 'Ativação de usuário - Equipe CotaFácil',
             ];
 
-            $responsePix    = $this->efi->pixCreateImmediateCharge([], $body);
+            $responsePix    = $this->efi()->pixCreateImmediateCharge([], $body);
             $txid           = $responsePix['txid'];
-            $responseQrcode = $this->efi->pixGenerateQRCode(['id' => $responsePix['loc']['id']]);
+            $responseQrcode = $this->efi()->pixGenerateQRCode(['id' => $responsePix['loc']['id']]);
             $qrcode         = preg_replace('/^https?:\/\//', '', $responseQrcode['qrcode']);
 
             // Define txid e expires_at num único UPDATE (evita reset automático do MySQL)
             $pending->update(['txid' => $txid, 'expires_at' => now()->addMinutes(30)]);
 
+            // pending_ids: o pagamento deste QR ativa este pedido mesmo que outro QR seja gerado depois
             PixPendente::create([
-                'txid'    => $txid,
-                'status'  => 'pending',
-                'tipo'    => 'team_user',
-                'user_id' => Auth::id(),
+                'txid'        => $txid,
+                'status'      => 'pending',
+                'tipo'        => 'team_user',
+                'user_id'     => Auth::id(),
+                'pending_ids' => [(int) $pending->id],
             ]);
 
             return response()->json([
@@ -333,8 +346,8 @@ class TeamUserController extends Controller
             ]);
         }
 
-        $txid     = $request->input('txid');
-        $pendings = PendingTeamUser::where('txid', $txid)
+        $txid     = (string) $request->input('txid');
+        $pendings = PendingTeamUser::whereIn('id', TeamUserActivator::idsDoTxid($txid))
             ->where('admin_user_id', Auth::id())
             ->get();
 
@@ -342,20 +355,21 @@ class TeamUserController extends Controller
             return response()->json(['pago' => false]);
         }
 
-        // Todos já pagos
+        // Todos já pagos (o webhook pode ter chegado antes do polling)
         if ($pendings->every(fn($p) => $p->status === 'paid')) {
             return response()->json(['pago' => true]);
         }
 
-        $first = $pendings->first();
+        $abertos = $pendings->whereIn('status', ['pending', 'expired'])->values();
+        $first   = $abertos->first();
         if ($first->status === 'expired' || $first->expires_at->isPast()) {
-            PendingTeamUser::whereIn('id', $pendings->pluck('id'))->update(['status' => 'expired']);
+            PendingTeamUser::whereIn('id', $abertos->pluck('id'))->update(['status' => 'expired']);
             return response()->json(['pago' => false, 'expirado' => true]);
         }
 
         // Consulta status direto na Efi Bank (não depende de webhook)
         try {
-            $detail    = $this->efi->pixDetailCharge(['txid' => $txid]);
+            $detail    = $this->efi()->pixDetailCharge(['txid' => $txid]);
             $efiStatus = $detail['status'] ?? null;
         } catch (\Exception $e) {
             \Log::error('Erro ao consultar PIX na Efi: ' . $e->getMessage());
@@ -371,11 +385,17 @@ class TeamUserController extends Controller
             ->where('status', 'pending')
             ->update(['status' => 'approved']);
 
-        DB::transaction(function () use ($pendings) {
-            foreach ($pendings as $p) {
-                $this->ativarUsuario($p);
-            }
-        });
+        // Dinheiro entrou. Se a ativação falhar, devolve a mensagem em JSON (200) em vez de 500:
+        // o polling do navegador parava num laço de erros a cada 5 s (caso Amuedo).
+        try {
+            $this->activator()->ativarTodos($abertos);
+        } catch (\Throwable $e) {
+            \Log::error("Equipe: PIX {$txid} pago, ativação falhou: " . $e->getMessage());
+            return response()->json([
+                'pago' => false,
+                'erro' => 'Pagamento recebido, mas a ativação falhou: ' . $e->getMessage() . ' Entre em contato com o suporte.',
+            ]);
+        }
 
         return response()->json(['pago' => true]);
     }
@@ -425,7 +445,7 @@ class TeamUserController extends Controller
                 'metadata' => ['notification_url' => config('gerencianet.notification_url')],
             ];
 
-            $response = $this->efi->createOneStepCharge([], $body);
+            $response = $this->efi()->createOneStepCharge([], $body);
 
             $status = $response['data']['status'] ?? '';
             if (!in_array($status, ['paid', 'approved'])) {
@@ -433,60 +453,11 @@ class TeamUserController extends Controller
             }
 
             $pending->update(['payment_method' => 'cartao']);
-            DB::transaction(fn() => $this->ativarUsuario($pending));
+            $this->activator()->ativarTodos(collect([$pending]));
 
             return response()->json(['success' => true]);
         } catch (\Exception $e) {
             return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
         }
-    }
-
-    private function ativarUsuario(PendingTeamUser $pending): void
-    {
-        if ($pending->fresh()->status === 'paid') {
-            return;
-        }
-
-        $assinatura = Assinatura::findOrFail($pending->assinatura_id);
-
-        $novoUser = User::create([
-            'name'              => $pending->name,
-            'email'             => $pending->email,
-            'phone'             => $pending->phone,
-            'password'          => bcrypt('12345678'),
-            'email_verified_at' => now(),
-            'primeiro_acesso'   => 1,
-            'status'            => 1,
-        ]);
-
-        EmailAssinatura::create([
-            'assinatura_id'    => $assinatura->id,
-            'email'            => $pending->email,
-            'user_id'          => $novoUser->id,
-            'is_administrador' => false,
-        ]);
-
-        $assinatura->emails_extra += 1;
-        $precoExtra               = $assinatura->tipo_plano_id
-            ? (TipoPlano::find($assinatura->tipo_plano_id)?->valor_por_email ?? self::PRECO_POR_USUARIO)
-            : self::PRECO_POR_USUARIO;
-        $assinatura->preco_total  += $precoExtra;
-
-        if ($pending->inclui_ativacao_admin) {
-            $assinatura->status        = 'ativo';
-            $assinatura->trial_ends_at = null;
-            $assinatura->next_charge   = Carbon::now()->addMonth();
-        }
-
-        $assinatura->save();
-
-        if (strtolower($assinatura->tipo) === 'cartao' && $assinatura->subscription_id) {
-            $this->efi->updateSubscription(
-                ['id' => $assinatura->subscription_id],
-                ['items' => [['name' => 'Plano Multiusuário', 'value' => intval($assinatura->preco_total * 100)]]]
-            );
-        }
-
-        $pending->update(['status' => 'paid']);
     }
 }
