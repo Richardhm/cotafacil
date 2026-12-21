@@ -35,6 +35,12 @@
         .u-status.ativado    { background:rgba(34,197,94,0.18);  color:#4ade80; border:1px solid rgba(34,197,94,0.4); }
         .u-status.desativado { background:rgba(239,68,68,0.18); color:#f87171; border:1px solid rgba(239,68,68,0.4); }
 
+        /* Vencimento editável */
+        .venc-abrir { background:none; border:none; color:inherit; cursor:pointer; padding:2px 6px; border-radius:6px; white-space:nowrap; }
+        .venc-abrir:hover { background:rgba(255,255,255,0.12); }
+        .venc-editor { display:inline-flex; align-items:center; gap:4px; }
+        .venc-input { background:rgba(255,255,255,0.1); color:#fff; border:1px solid rgba(255,255,255,0.3); border-radius:6px; padding:2px 6px; font-size:0.8rem; color-scheme: dark; }
+
         /* Modal */
         .modal-overlay { display:none; position:fixed; inset:0; z-index:9999; background:rgba(0,0,0,0.7); align-items:center; justify-content:center; }
         .modal-overlay.aberto { display:flex; }
@@ -70,6 +76,7 @@
                 <h1 class="text-2xl font-bold text-white">Dashboard Financeiro</h1>
                 <p class="text-sm text-white/70 mt-1">Visão geral das assinaturas · {{ now()->format('d/m/Y H:i') }}</p>
             </div>
+            <div class="flex items-center gap-2 no-print">
             <button onclick="imprimirTabela()"
                 class="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-lg transition">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -78,6 +85,7 @@
                 </svg>
                 Exportar / Imprimir
             </button>
+            </div>
         </div>
 
         {{-- Cards de métricas --}}
@@ -221,20 +229,29 @@
                                         $labelStatus = ucfirst($conta['status']);
                                     }
                                 @endphp
-                                <span class="badge-tipo {{ $badgeStatus }}">{{ $labelStatus }}</span>
+                                <span class="badge-tipo {{ $badgeStatus }} js-badge-status">{{ $labelStatus }}</span>
                             </td>
 
                             <td class="py-2 pr-4 text-right">R$ {{ number_format($conta['preco_total'] ?? 0, 2, ',', '.') }}</td>
 
                             <td class="py-2 pr-4 text-center text-white/80">
-                                @if($conta['next_charge'])
-                                    {{ \Carbon\Carbon::parse($conta['next_charge'])->format('d/m/Y') }}
-                                @elseif($conta['trial_ends_at'])
-                                    {{ \Carbon\Carbon::parse($conta['trial_ends_at'])->format('d/m/Y') }}
-                                    <span class="text-yellow-300">(trial)</span>
-                                @else
-                                    —
-                                @endif
+                                @php
+                                    // Célula editável: conta paga edita next_charge; trial sem next_charge edita trial_ends_at
+                                    $campoData = $conta['next_charge'] ? 'next_charge' : ($conta['trial_ends_at'] ? 'trial_ends_at' : 'next_charge');
+                                    $valorData = $conta[$campoData] ? \Carbon\Carbon::parse($conta[$campoData]) : null;
+                                @endphp
+                                <span class="venc-wrap" data-assinatura-id="{{ $conta['id'] }}" data-campo="{{ $campoData }}" data-iso="{{ $valorData?->format('Y-m-d') }}">
+                                    <button type="button" class="venc-abrir no-print" title="Clique para alterar a data">
+                                        <span class="venc-texto">{{ $valorData ? $valorData->format('d/m/Y') : '—' }}</span>
+                                        @if($campoData === 'trial_ends_at') <span class="text-yellow-300">(trial)</span> @endif
+                                        <svg class="w-3 h-3 inline-block opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                                    </button>
+                                    <span class="venc-editor" style="display:none">
+                                        <input type="date" class="venc-input">
+                                        <button type="button" class="venc-salvar text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 rounded">OK</button>
+                                        <button type="button" class="venc-cancelar text-xs bg-white/10 hover:bg-white/20 text-white px-2 py-1 rounded">✕</button>
+                                    </span>
+                                </span>
                             </td>
 
                             <td class="py-2 pr-4 text-center text-white/80">
@@ -494,6 +511,55 @@
                 })
                 .catch(() => alert('Erro de comunicação.'))
                 .finally(() => { btn.disabled = false; });
+            });
+        });
+
+        // ---- Editar vencimento (next_charge / trial_ends_at) ----
+        document.querySelectorAll('.venc-wrap').forEach(wrap => {
+            const abrir   = wrap.querySelector('.venc-abrir');
+            const editor  = wrap.querySelector('.venc-editor');
+            const input   = wrap.querySelector('.venc-input');
+            const texto   = wrap.querySelector('.venc-texto');
+            const fechar  = () => { editor.style.display = 'none'; abrir.style.display = ''; };
+
+            abrir.addEventListener('click', () => {
+                input.value = wrap.dataset.iso || '';
+                abrir.style.display = 'none';
+                editor.style.display = 'inline-flex';
+                input.focus();
+            });
+            wrap.querySelector('.venc-cancelar').addEventListener('click', fechar);
+            input.addEventListener('keydown', e => { if (e.key === 'Escape') fechar(); if (e.key === 'Enter') wrap.querySelector('.venc-salvar').click(); });
+
+            wrap.querySelector('.venc-salvar').addEventListener('click', () => {
+                const data = input.value;
+                if (!data) { alert('Escolha uma data.'); return; }
+                const [a, m, d] = data.split('-');
+                const campoLabel = wrap.dataset.campo === 'trial_ends_at' ? 'fim do trial' : 'próxima cobrança';
+                if (!confirm(`Alterar a data de ${campoLabel} para ${d}/${m}/${a}?\n\nO acesso vale até o fim desse dia.`)) return;
+
+                const btn = wrap.querySelector('.venc-salvar');
+                btn.disabled = true; btn.textContent = '...';
+                fetch('{{ route("financeiro.vencimento") }}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                    body: JSON.stringify({ assinatura_id: wrap.dataset.assinaturaId, campo: wrap.dataset.campo, data }),
+                })
+                .then(r => r.json())
+                .then(res => {
+                    if (!res.success) { alert(res.message || 'Erro ao salvar a data.'); return; }
+                    texto.textContent = res.data_fmt;
+                    wrap.dataset.iso  = res.data_iso;
+                    // Atualiza o selo de status da linha (Pendente ↔ Ativo/Trial)
+                    const badge = wrap.closest('tr').querySelector('.js-badge-status');
+                    if (badge && res.status_label) {
+                        badge.textContent = res.status_label;
+                        badge.className = 'badge-tipo js-badge-status ' + res.status_class;
+                    }
+                    fechar();
+                })
+                .catch(() => alert('Erro de comunicação.'))
+                .finally(() => { btn.disabled = false; btn.textContent = 'OK'; });
             });
         });
 

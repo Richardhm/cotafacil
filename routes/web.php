@@ -16,6 +16,7 @@ use App\Jobs\SendSuggestionEmail;
 use App\Http\Controllers\BemvindoController;
 use App\Http\Controllers\PixWebhookController;
 use App\Http\Controllers\FinanceiroController;
+use App\Http\Controllers\PixAvulsoController;
 use App\Http\Controllers\TeamUserController;
 use App\Http\Controllers\HapvidaSuperSimplesController;
 use App\Http\Controllers\HumanaAcessosController;
@@ -113,6 +114,14 @@ Route::middleware(['auth', 'apenasDesenvolvedores'])->group(function () {
     Route::get('/financeiro', [FinanceiroController::class, 'index'])->name('financeiro.index');
     Route::post('/financeiro/toggle-status', [FinanceiroController::class, 'toggleStatus'])->name('financeiro.toggle.status');
     Route::post('/financeiro/toggle-free',   [FinanceiroController::class, 'toggleFree'])->name('financeiro.toggle.free');
+    Route::post('/financeiro/vencimento',    [FinanceiroController::class, 'atualizarVencimento'])->name('financeiro.vencimento');
+
+    // PIX avulso: QR Code + copia e cola de valor livre pela Efi, enviado à mão ao cliente (21/12/2026)
+    Route::get('/financeiro/pix-avulso',                  [PixAvulsoController::class, 'index'])->name('financeiro.pix-avulso.index');
+    Route::post('/financeiro/pix-avulso',                 [PixAvulsoController::class, 'gerar'])->name('financeiro.pix-avulso.gerar');
+    Route::post('/financeiro/pix-avulso/{pix}/verificar', [PixAvulsoController::class, 'verificar'])->name('financeiro.pix-avulso.verificar');
+    Route::post('/financeiro/pix-avulso/{pix}/cancelar',  [PixAvulsoController::class, 'cancelar'])->name('financeiro.pix-avulso.cancelar');
+    Route::get('/financeiro/pix-avulso/{pix}/qrcode',     [PixAvulsoController::class, 'qrcode'])->name('financeiro.pix-avulso.qrcode');
 });
 
 // Gerenciamento do webhook PIX (apenas desenvolvedores)

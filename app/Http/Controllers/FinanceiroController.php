@@ -214,6 +214,60 @@ class FinanceiroController extends Controller
         return response()->json(['success' => true, 'free' => (bool) $assinatura->free]);
     }
 
+    /**
+     * Edita à mão a data de vencimento pela tabela do /financeiro (21/12/2026).
+     * next_charge (conta paga) ou trial_ends_at (conta em trial). A hora gravada é
+     * 23:59:59 do dia escolhido: "vence dia X" = acesso até o fim do dia X
+     * (Assinatura::pixVencido/trialVencido comparam com now()).
+     */
+    public function atualizarVencimento(Request $request)
+    {
+        $request->validate([
+            'assinatura_id' => 'required|integer|exists:assinaturas,id',
+            'campo'         => 'required|in:next_charge,trial_ends_at',
+            'data'          => 'required|date_format:Y-m-d',
+        ]);
+
+        $assinatura = Assinatura::findOrFail($request->assinatura_id);
+        $campo      = $request->campo;
+        $anterior   = $assinatura->{$campo};
+        $nova       = Carbon::createFromFormat('Y-m-d', $request->data)->endOfDay();
+
+        $assinatura->{$campo} = $nova;
+        $assinatura->save();
+
+        \Log::info("Financeiro: vencimento editado à mão", [
+            'assinatura_id' => $assinatura->id,
+            'campo'         => $campo,
+            'de'            => $anterior ? Carbon::parse($anterior)->toDateTimeString() : null,
+            'para'          => $nova->toDateTimeString(),
+            'por'           => auth()->user()?->email,
+        ]);
+
+        // Selo de status recalculado com a mesma regra da tabela
+        $status   = strtolower($assinatura->status ?? 'inativo');
+        $emAtraso = $campo === 'next_charge' && $status !== 'trial' && $nova->isPast();
+        if ($emAtraso) {
+            $statusLabel = 'Pendente';
+            $statusClass = 'badge-status-pendente';
+        } else {
+            $statusLabel = ucfirst($assinatura->status);
+            $statusClass = match ($status) {
+                'ativo' => 'badge-status-ativo',
+                'trial' => 'badge-status-trial',
+                default => 'badge-status-inativo',
+            };
+        }
+
+        return response()->json([
+            'success'      => true,
+            'data_fmt'     => $nova->format('d/m/Y'),
+            'data_iso'     => $nova->format('Y-m-d'),
+            'status_label' => $statusLabel,
+            'status_class' => $statusClass,
+        ]);
+    }
+
     public function toggleStatus(Request $request)
     {
         $request->validate([

@@ -209,6 +209,11 @@ class CallbackController extends Controller
                     ->where('status', 'pending')
                     ->update(['status' => 'approved']);
 
+                if ($pixPendente && $pixPendente->tipo === 'avulso') {
+                    // PIX avulso (valor livre, gerado no /financeiro): só registra a hora do pagamento.
+                    \App\Services\PixAvulsoService::marcarPago($txid);
+                }
+
                 if ($pixPendente && $pixPendente->tipo === 'team_user') {
                     // Acha os pedidos pelo txid OU pela lista gravada no PIX (QR antigo pago),
                     // inclusive os que o polling já marcou como 'expired': o dinheiro entrou.
