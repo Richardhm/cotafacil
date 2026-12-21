@@ -1,5 +1,6 @@
 <x-app-layout>
     @section('css')
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
     <style>
         .px-card { background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.15); border-radius: 12px; padding: 1.25rem 1.5rem; }
         .px-label { display:block; font-size: 0.78rem; font-weight: 600; color: rgba(255,255,255,0.75); margin-bottom: 4px; }
@@ -69,7 +70,7 @@
                         <label class="px-label" for="descricao">Descrição (aparece para quem paga, máx. 140) *</label>
                         <input id="descricao" name="descricao" type="text" maxlength="140" class="px-input" placeholder="Ex.: CotaFácil - plano anual" autocomplete="off" value="CotaFácil">
                     </div>
-                    <p class="text-white/50 text-xs mt-3">O QR vale por 24 horas. O dinheiro cai na mesma conta Efi das assinaturas.</p>
+                    <p class="text-white/50 text-xs mt-3">Código PIX estático (chave da conta Efi das assinaturas), igual ao do app da Efi: o WhatsApp reconhece e mostra "Copiar código Pix". Não expira; se não for usar, clique em Descartar.</p>
                     <div id="form-erro" class="px-erro mt-4 hidden"></div>
                     <div class="mt-4">
                         <button id="btn-gerar" type="button" class="px-btn px-btn-azul" onclick="gerarPix()">
@@ -95,7 +96,7 @@
                         <button type="button" class="px-btn px-btn-azul" onclick="copiar('res-copia', this)">Copiar código</button>
                         <a id="res-wa" href="#" target="_blank" rel="noopener" class="px-btn px-btn-verde">Enviar no WhatsApp</a>
                         <button type="button" class="px-btn px-btn-cinza" id="res-verificar" onclick="verificarAtual()">Verificar agora</button>
-                        <button type="button" class="px-btn px-btn-vermelho" id="res-cancelar" onclick="cancelar(atualId, this)">Cancelar cobrança</button>
+                        <button type="button" class="px-btn px-btn-vermelho" id="res-cancelar" onclick="cancelar(atualId, this)">Descartar</button>
                     </div>
                     <div id="res-msg" class="hidden w-full"></div>
                 </div>
@@ -135,7 +136,7 @@
                                     @if($pix->status === 'approved')
                                         <span class="px-badge px-badge-pago js-status">Pago</span>
                                     @elseif($pix->status === 'cancelled')
-                                        <span class="px-badge px-badge-cancelado js-status">Cancelado</span>
+                                        <span class="px-badge px-badge-cancelado js-status">Descartado</span>
                                     @elseif($expirado)
                                         <span class="px-badge px-badge-expirado js-status">Expirado</span>
                                     @else
@@ -152,7 +153,7 @@
                                             <button type="button" class="px-btn px-btn-azul px-btn-xs" onclick="abrirQr({{ $pix->id }})">QR / Copiar</button>
                                         @endif
                                         @if($aberto)
-                                            <button type="button" class="px-btn px-btn-vermelho px-btn-xs" onclick="cancelar({{ $pix->id }}, this)">Cancelar</button>
+                                            <button type="button" class="px-btn px-btn-vermelho px-btn-xs" onclick="cancelar({{ $pix->id }}, this)">Descartar</button>
                                         @endif
                                     </div>
                                 </td>
@@ -194,6 +195,13 @@
         let pollTimer = null;
 
         const el = id => document.getElementById(id);
+
+        // QR desenhado no navegador a partir do copia e cola (PIX estático)
+        function desenharQr(imgId, payload) {
+            QRCode.toDataURL(payload, { width: 240, margin: 1, errorCorrectionLevel: 'M' })
+                .then(url => { el(imgId).src = url; })
+                .catch(e => { console.error(e); el(imgId).alt = 'Erro ao desenhar o QR'; });
+        }
 
         // ---- Máscara de centavos (igual app de banco): "2990" -> "29,90"
         function centavos() {
@@ -271,8 +279,8 @@
         function mostrarResultado(d) {
             atualId = d.id;
             el('res-valor').textContent = d.valor_fmt;
-            el('res-meta').textContent  = `txid ${d.txid}` + (d.expira_em ? ` · válido até ${d.expira_em}` : '');
-            el('res-img').src           = d.imagem;
+            el('res-meta').textContent  = `txid ${d.txid}`;
+            desenharQr('res-img', d.copiacola);
             el('res-copia').value       = d.copiacola;
             el('res-wa').href           = 'https://wa.me/?text=' + textoWhatsApp(d.valor_fmt, el('descricao').value.trim(), d.copiacola);
             el('res-status').className  = 'px-badge px-badge-pendente';
@@ -363,14 +371,14 @@
                 <td class="py-2"><div class="flex flex-wrap gap-1">
                     <button type="button" class="px-btn px-btn-cinza px-btn-xs" onclick="verificar(${d.id}, this)">Verificar</button>
                     <button type="button" class="px-btn px-btn-azul px-btn-xs" onclick="abrirQr(${d.id})">QR / Copiar</button>
-                    <button type="button" class="px-btn px-btn-vermelho px-btn-xs" onclick="cancelar(${d.id}, this)">Cancelar</button>
+                    <button type="button" class="px-btn px-btn-vermelho px-btn-xs" onclick="cancelar(${d.id}, this)">Descartar</button>
                 </div></td>`;
             tbody.prepend(tr);
         }
 
         async function cancelar(id, btn) {
             if (!id) return;
-            if (!confirm('Cancelar esta cobrança na Efi? O QR deixa de funcionar e não dá para desfazer.')) return;
+            if (!confirm('Descartar esta cobrança? Ela some da lista de pendentes. Se o cliente ainda pagar por este código, o pagamento é registrado mesmo assim.')) return;
             btn.disabled = true; const t = btn.textContent; btn.textContent = 'Cancelando...';
             try {
                 const r = await fetch(`${URL_BASE}/${id}/cancelar`, {
@@ -379,7 +387,7 @@
                 });
                 const d = await r.json();
                 if (!d.success) {
-                    alert(d.error || 'Não foi possível cancelar.');
+                    alert(d.error || 'Não foi possível descartar.');
                     if (d.pago) { atualizarLinha(id, {}); if (id === atualId) verificarAtual(); }
                     btn.textContent = t; btn.disabled = false;
                     return;
@@ -387,15 +395,15 @@
                 const linha = el('linha-' + id);
                 if (linha) {
                     const st = linha.querySelector('.js-status');
-                    st.className = 'px-badge px-badge-cancelado js-status'; st.textContent = 'Cancelado';
+                    st.className = 'px-badge px-badge-cancelado js-status'; st.textContent = 'Descartado';
                     linha.querySelector('td:last-child').innerHTML = '';
                 }
                 if (id === atualId) {
                     clearInterval(pollTimer);
                     el('res-status').className = 'px-badge px-badge-cancelado';
-                    el('res-status').textContent = 'Cancelado';
+                    el('res-status').textContent = 'Descartado';
                     el('res-msg').className = 'px-erro w-full text-center';
-                    el('res-msg').textContent = 'Cobrança removida na Efi. Este QR não funciona mais.';
+                    el('res-msg').textContent = 'Cobrança descartada.';
                     el('res-cancelar').style.display = 'none';
                 }
             } catch (e) {
@@ -411,7 +419,7 @@
                 if (!d.success) { alert(d.error || 'Erro ao carregar o QR.'); return; }
                 el('modal-titulo').textContent = 'QR Code · ' + d.valor_fmt;
                 el('modal-desc').textContent   = d.descricao || '';
-                el('modal-img').src            = d.imagem;
+                desenharQr('modal-img', d.copiacola);
                 el('modal-copia').value        = d.copiacola;
                 el('modal-wa').href            = 'https://wa.me/?text=' + textoWhatsApp(d.valor_fmt, d.descricao || '', d.copiacola);
                 el('modal-qr').classList.add('aberto');

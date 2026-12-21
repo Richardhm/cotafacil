@@ -2,6 +2,7 @@
 
 use App\Models\PixPendente;
 use App\Models\User;
+use App\Services\PixAvulsoService;
 use Efi\EfiPay;
 use Illuminate\Support\Facades\DB;
 
@@ -35,9 +36,9 @@ function avulsoPendente(array $extra = []): PixPendente
         'tipo'       => 'avulso',
         'valor'      => 500.00,
         'descricao'  => 'CotaFácil - anual',
-        'loc_id'     => 777,
+        'loc_id'     => null,
         'copia_cola' => '00020126...5802BR...6304ABCD',
-        'expira_em'  => now()->addDay(),
+        'expira_em'  => null,
     ], $extra));
 }
 
@@ -60,25 +61,31 @@ test('desenvolvedor abre a tela e ve os avulsos ja gerados', function () {
         ->assertSee('500,00');
 });
 
-test('gerar cria a cobranca na Efi com valor livre e grava pix_pendentes tipo avulso', function () {
+test('o payload estatico reproduz byte a byte o codigo gerado pelo app da Efi', function () {
+    // Código real gerado por Richard no app da Efi em 16/12/2026 (R$ 109,90, sem txid)
+    $real = '00020126580014BR.GOV.BCB.PIX0136130ceaee-b233-481e-8feb-6029a5429b755204000053039865406109.905802BR5925BMSYS SOLUCOES TECNOLOGIC6015APARECIDA DE GO62070503***6304F879';
+
+    $gerado = PixAvulsoService::montarPayloadEstatico('130ceaee-b233-481e-8feb-6029a5429b75', 109.90, '***', 'BMSYS SOLUCOES TECNOLOGIC', 'APARECIDA DE GO');
+
+    expect($gerado)->toBe($real);
+});
+
+test('o payload nao carrega dominio nenhum (e o que faz o WhatsApp virar link em vez de Pix)', function () {
+    $p = PixAvulsoService::montarPayloadEstatico('130ceaee-b233-481e-8feb-6029a5429b75', 29.90, 'CF251221101500ABCDEFGHIJK', 'BMSYS SOLUCOES TECNOLOGIC', 'APARECIDA DE GO', 'CotaFácil - mensalidade');
+
+    expect($p)->not->toContain('sejaefi')->not->toContain('http')->not->toContain('.com')
+        ->and($p)->toContain('0525CF251221101500ABCDEFGHIJK')     // txid no campo 62/05 (25 chars)
+        ->and($p)->toContain('540529.90')                           // valor
+        ->and($p)->toContain('0223CotaFacil - mensalidade')         // descrição sem acento no campo 26/02
+        ->and(strlen($p))->toBeLessThan(300);
+});
+
+test('gerar grava um PIX estatico com txid proprio sem chamar a Efi', function () {
+    config(['gerencianet.default_key_pix' => '130ceaee-b233-481e-8feb-6029a5429b75']);
     $dev = desenvolvedor();
     $efi = efiFalsa();
-
-    $efi->shouldReceive('pixCreateImmediateCharge')
-        ->once()
-        ->withArgs(function ($params, $body) {
-            return $params === []
-                && $body['valor']['original'] === '500.00'
-                && $body['calendario']['expiracao'] === 86400
-                && $body['solicitacaoPagador'] === 'CotaFácil - plano anual'
-                && $body['devedor'] === ['cpf' => '12345678901', 'nome' => 'Fulano da Silva'];
-        })
-        ->andReturn(['txid' => 'TXIDNOVO123', 'loc' => ['id' => 4242]]);
-
-    $efi->shouldReceive('pixGenerateQRCode')
-        ->once()
-        ->with(['id' => 4242])
-        ->andReturn(['qrcode' => 'https://00020126...COPIACOLA', 'imagemQrcode' => 'data:image/png;base64,AAA']); // producao vem com https:// na frente
+    $efi->shouldNotReceive('pixCreateImmediateCharge');
+    $efi->shouldNotReceive('pixGenerateQRCode');
 
     $resp = $this->actingAs($dev)->postJson('/financeiro/pix-avulso', [
         'valor'     => '500.00',
@@ -87,50 +94,32 @@ test('gerar cria a cobranca na Efi com valor livre e grava pix_pendentes tipo av
         'cpf'       => '123.456.789-01',
     ]);
 
-    $resp->assertOk()->assertJson([
-        'success'   => true,
-        'txid'      => 'TXIDNOVO123',
-        'imagem'    => 'data:image/png;base64,AAA',
-        'copiacola' => '00020126...COPIACOLA',
-        'valor_fmt' => 'R$ 500,00',
-    ]);
+    $resp->assertOk()->assertJson(['success' => true, 'valor_fmt' => 'R$ 500,00']);
+    $txid  = $resp->json('txid');
+    $copia = $resp->json('copiacola');
+
+    expect($txid)->toMatch('/^CF[A-Z0-9]{23}$/')
+        ->and($copia)->toStartWith('00020126')
+        ->and($copia)->toContain('5406500.00')
+        ->and($copia)->toContain('05' . '25' . $txid)
+        ->and($copia)->toContain('5925BMSYS SOLUCOES TECNOLOGIC6015APARECIDA DE GO');
 
     $this->assertDatabaseHas('pix_pendentes', [
-        'txid'         => 'TXIDNOVO123',
+        'txid'         => $txid,
         'tipo'         => 'avulso',
         'status'       => 'pending',
         'valor'        => 500.00,
         'descricao'    => 'CotaFácil - plano anual',
         'pagador_nome' => 'Fulano da Silva',
-        'loc_id'       => 4242,
-        'copia_cola'   => '00020126...COPIACOLA',
+        'copia_cola'   => $copia,
+        'loc_id'       => null,
+        'expira_em'    => null,
         'user_id'      => $dev->id,
     ]);
 });
 
-test('sem CPF a cobranca vai sem devedor (a Efi exige cpf e nome juntos)', function () {
+test('valor ou descricao invalidos sao recusados', function () {
     $dev = desenvolvedor();
-    $efi = efiFalsa();
-
-    $efi->shouldReceive('pixCreateImmediateCharge')
-        ->once()
-        ->withArgs(fn ($params, $body) => !array_key_exists('devedor', $body) && $body['valor']['original'] === '1250.50')
-        ->andReturn(['txid' => 'TXIDSEMDEVEDOR', 'loc' => ['id' => 1]]);
-    $efi->shouldReceive('pixGenerateQRCode')->once()->andReturn(['qrcode' => 'CC', 'imagemQrcode' => 'IMG']);
-
-    $this->actingAs($dev)->postJson('/financeiro/pix-avulso', [
-        'valor'     => 1250.50,
-        'descricao' => 'CotaFácil',
-        'nome'      => 'Só o nome, sem CPF',
-    ])->assertOk()->assertJson(['success' => true, 'valor_fmt' => 'R$ 1.250,50']);
-
-    $this->assertDatabaseHas('pix_pendentes', ['txid' => 'TXIDSEMDEVEDOR', 'pagador_nome' => 'Só o nome, sem CPF']);
-});
-
-test('valor ou descricao invalidos nao chamam a Efi', function () {
-    $dev = desenvolvedor();
-    $efi = efiFalsa();
-    $efi->shouldNotReceive('pixCreateImmediateCharge');
 
     $this->actingAs($dev)->postJson('/financeiro/pix-avulso', ['valor' => 0.5, 'descricao' => 'x'])
         ->assertStatus(422)->assertJsonValidationErrors(['valor']);
@@ -144,22 +133,14 @@ test('valor ou descricao invalidos nao chamam a Efi', function () {
     expect(PixPendente::count())->toBe(0);
 });
 
-test('erro da Efi ao gerar volta como JSON de erro sem gravar nada', function () {
-    $dev = desenvolvedor();
-    $efi = efiFalsa();
-    $efi->shouldReceive('pixCreateImmediateCharge')->once()->andThrow(new RuntimeException('chave invalida'));
-
-    $this->actingAs($dev)->postJson('/financeiro/pix-avulso', ['valor' => 100, 'descricao' => 'ok'])
-        ->assertStatus(500)->assertJson(['success' => false]);
-
-    expect(PixPendente::count())->toBe(0);
-});
-
-test('verificar consulta a Efi e marca pago quando CONCLUIDA', function () {
+test('verificar consulta os Pix recebidos na Efi e marca pago quando o txid aparece', function () {
     $dev = desenvolvedor();
     $pix = avulsoPendente();
     $efi = efiFalsa();
-    $efi->shouldReceive('pixDetailCharge')->once()->with(['txid' => 'AVULSO500TXID'])->andReturn(['status' => 'CONCLUIDA']);
+    $efi->shouldReceive('pixReceivedList')
+        ->once()
+        ->withArgs(fn ($params) => $params['txid'] === 'AVULSO500TXID' && isset($params['inicio'], $params['fim']))
+        ->andReturn(['pix' => [['endToEndId' => 'E123', 'txid' => 'AVULSO500TXID', 'valor' => '500.00', 'horario' => '2026-12-21T13:00:00.000Z']]]);
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pix->id}/verificar")
         ->assertOk()->assertJson(['pago' => true, 'status_efi' => 'CONCLUIDA']);
@@ -169,11 +150,11 @@ test('verificar consulta a Efi e marca pago quando CONCLUIDA', function () {
         ->and($pix->pago_em)->not->toBeNull();
 });
 
-test('verificar com a cobranca ainda ATIVA mantem pendente', function () {
+test('verificar sem Pix recebido com o txid mantem pendente', function () {
     $dev = desenvolvedor();
     $pix = avulsoPendente();
     $efi = efiFalsa();
-    $efi->shouldReceive('pixDetailCharge')->once()->andReturn(['status' => 'ATIVA']);
+    $efi->shouldReceive('pixReceivedList')->once()->andReturn(['pix' => []]);
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pix->id}/verificar")
         ->assertOk()->assertJson(['pago' => false, 'status_efi' => 'ATIVA']);
@@ -186,7 +167,7 @@ test('verificar um avulso ja pago nao consulta a Efi de novo', function () {
     $dev = desenvolvedor();
     $pix = avulsoPendente(['status' => 'approved', 'pago_em' => now()->subHour()]);
     $efi = efiFalsa();
-    $efi->shouldNotReceive('pixDetailCharge');
+    $efi->shouldNotReceive('pixReceivedList');
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pix->id}/verificar")
         ->assertOk()->assertJson(['pago' => true]);
@@ -208,16 +189,15 @@ test('webhook da Efi marca o avulso como pago e registra a hora', function () {
     expect($pix->refresh()->pago_em->equalTo($primeiro))->toBeTrue();
 });
 
-test('qrcode regera a imagem pelo loc_id e devolve o copia e cola gravado', function () {
+test('qrcode devolve o copia e cola gravado sem https e sem chamar a Efi', function () {
     $dev = desenvolvedor();
-    $pix = avulsoPendente(['copia_cola' => 'https://00020126...5802BR...6304ABCD']); // gravado antes da limpeza
+    $pix = avulsoPendente(['copia_cola' => 'https://00020126...5802BR...6304ABCD']); // cobranca dinamica antiga
     $efi = efiFalsa();
-    $efi->shouldReceive('pixGenerateQRCode')->once()->with(['id' => 777])->andReturn(['qrcode' => 'x', 'imagemQrcode' => 'data:image/png;base64,QR']);
+    $efi->shouldNotReceive('pixGenerateQRCode');
 
     $this->actingAs($dev)->getJson("/financeiro/pix-avulso/{$pix->id}/qrcode")
         ->assertOk()->assertJson([
             'success'   => true,
-            'imagem'    => 'data:image/png;base64,QR',
             'copiacola' => '00020126...5802BR...6304ABCD',
             'valor_fmt' => 'R$ 500,00',
         ]);
@@ -226,21 +206,17 @@ test('qrcode regera a imagem pelo loc_id e devolve o copia e cola gravado', func
 test('rotas de verificar e qrcode recusam pix que nao e avulso', function () {
     $dev = desenvolvedor();
     $renovacao = PixPendente::create(['txid' => 'RENEWALTX', 'status' => 'pending', 'tipo' => 'renewal', 'valor' => 29.90]);
-    efiFalsa()->shouldNotReceive('pixDetailCharge');
+    efiFalsa()->shouldNotReceive('pixReceivedList');
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$renovacao->id}/verificar")->assertNotFound();
     $this->actingAs($dev)->getJson("/financeiro/pix-avulso/{$renovacao->id}/qrcode")->assertNotFound();
 });
 
-test('cancelar remove a cobranca na Efi e marca cancelled', function () {
+test('descartar marca cancelled depois de conferir que nao foi pago', function () {
     $dev = desenvolvedor();
     $pix = avulsoPendente(['valor' => 2990.00]); // valor digitado errado (queria 29,90)
     $efi = efiFalsa();
-    $efi->shouldReceive('pixDetailCharge')->once()->with(['txid' => 'AVULSO500TXID'])->andReturn(['status' => 'ATIVA']);
-    $efi->shouldReceive('pixUpdateCharge')
-        ->once()
-        ->with(['txid' => 'AVULSO500TXID'], ['status' => 'REMOVIDA_PELO_USUARIO_RECEBEDOR'])
-        ->andReturn(['status' => 'REMOVIDA_PELO_USUARIO_RECEBEDOR']);
+    $efi->shouldReceive('pixReceivedList')->once()->andReturn(['pix' => []]);
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pix->id}/cancelar")
         ->assertOk()->assertJson(['success' => true, 'status' => 'cancelled']);
@@ -252,12 +228,11 @@ test('cancelar remove a cobranca na Efi e marca cancelled', function () {
         ->assertOk()->assertJson(['pago' => false, 'cancelado' => true]);
 });
 
-test('cancelar uma cobranca que acabou de ser paga registra o pagamento em vez de cancelar', function () {
+test('descartar uma cobranca que acabou de ser paga registra o pagamento em vez de descartar', function () {
     $dev = desenvolvedor();
     $pix = avulsoPendente();
     $efi = efiFalsa();
-    $efi->shouldReceive('pixDetailCharge')->once()->andReturn(['status' => 'CONCLUIDA']);
-    $efi->shouldNotReceive('pixUpdateCharge');
+    $efi->shouldReceive('pixReceivedList')->once()->andReturn(['pix' => [['txid' => 'AVULSO500TXID', 'valor' => '500.00']]]);
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pix->id}/cancelar")
         ->assertStatus(422)->assertJson(['success' => false, 'pago' => true]);
@@ -266,13 +241,12 @@ test('cancelar uma cobranca que acabou de ser paga registra o pagamento em vez d
         ->and($pix->pago_em)->not->toBeNull();
 });
 
-test('cancelar um avulso ja pago ou ja cancelado e recusado sem chamar a Efi', function () {
+test('descartar um avulso ja pago ou ja descartado e recusado sem chamar a Efi', function () {
     $dev = desenvolvedor();
     $pago      = avulsoPendente(['status' => 'approved', 'txid' => 'PAGO1']);
     $cancelado = avulsoPendente(['status' => 'cancelled', 'txid' => 'CANC1']);
     $efi = efiFalsa();
-    $efi->shouldNotReceive('pixDetailCharge');
-    $efi->shouldNotReceive('pixUpdateCharge');
+    $efi->shouldNotReceive('pixReceivedList');
 
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$pago->id}/cancelar")->assertStatus(422);
     $this->actingAs($dev)->postJson("/financeiro/pix-avulso/{$cancelado->id}/cancelar")->assertStatus(422);
@@ -281,14 +255,14 @@ test('cancelar um avulso ja pago ou ja cancelado e recusado sem chamar a Efi', f
         ->and($cancelado->refresh()->status)->toBe('cancelled');
 });
 
-test('a tela mostra o badge Cancelado e nao oferece acoes para ele', function () {
+test('a tela mostra o badge Descartado e nao oferece acoes para ele', function () {
     $dev = desenvolvedor();
     $cancelado = avulsoPendente(['status' => 'cancelled', 'descricao' => 'Valor errado 2990', 'txid' => 'CANC1']);
     $aberto    = avulsoPendente(['descricao' => 'Ainda aberto', 'txid' => 'ABERTO1']);
 
     $this->actingAs($dev)->get('/financeiro/pix-avulso')
         ->assertOk()
-        ->assertSee('Cancelado')
+        ->assertSee('Descartado')
         ->assertSee('Valor errado 2990')
         ->assertSee("onclick=\"cancelar({$aberto->id}, this)\"", false)
         ->assertDontSee("onclick=\"cancelar({$cancelado->id}, this)\"", false)

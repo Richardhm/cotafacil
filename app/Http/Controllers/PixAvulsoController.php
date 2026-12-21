@@ -57,17 +57,15 @@ class PixAvulsoController extends Controller
             );
         } catch (\Throwable $e) {
             Log::error('PIX avulso: erro ao gerar cobrança: ' . $e->getMessage());
-            return response()->json(['success' => false, 'error' => 'Efi recusou a cobrança: ' . $e->getMessage()], 500);
+            return response()->json(['success' => false, 'error' => 'Erro ao gerar o código: ' . $e->getMessage()], 500);
         }
 
         return response()->json([
             'success'   => true,
             'id'        => $resultado['pix']->id,
             'txid'      => $resultado['pix']->txid,
-            'imagem'    => $resultado['imagem'],
-            'copiacola' => PixAvulsoService::limparCopiaCola($resultado['pix']->copia_cola),
+            'copiacola' => $resultado['pix']->copia_cola,
             'valor_fmt' => 'R$ ' . number_format((float) $resultado['pix']->valor, 2, ',', '.'),
-            'expira_em' => $resultado['pix']->expira_em?->format('d/m/Y H:i'),
         ]);
     }
 
@@ -107,21 +105,14 @@ class PixAvulsoController extends Controller
         return response()->json(['success' => true, 'status' => 'cancelled']);
     }
 
+    /** Dados para reabrir o QR de uma cobrança da lista (a imagem é desenhada no navegador a partir do copia e cola). */
     public function qrcode(PixPendente $pix)
     {
-        abort_unless($pix->tipo === 'avulso' && $pix->loc_id, 404);
-
-        try {
-            $imagem = $this->service->imagemQrcode($pix);
-        } catch (\Throwable $e) {
-            Log::error("PIX avulso {$pix->txid}: erro ao regerar QR: " . $e->getMessage());
-            return response()->json(['success' => false, 'error' => $e->getMessage()], 500);
-        }
+        abort_unless($pix->tipo === 'avulso' && $pix->copia_cola, 404);
 
         return response()->json([
             'success'   => true,
-            'imagem'    => $imagem,
-            'copiacola' => PixAvulsoService::limparCopiaCola($pix->copia_cola), // cobranças antigas podem ter o https:// gravado
+            'copiacola' => PixAvulsoService::limparCopiaCola($pix->copia_cola), // cobranças dinâmicas antigas podem ter o https:// gravado
             'valor_fmt' => 'R$ ' . number_format((float) $pix->valor, 2, ',', '.'),
             'descricao' => $pix->descricao,
         ]);

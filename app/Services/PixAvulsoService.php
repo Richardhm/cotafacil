@@ -3,18 +3,24 @@
 namespace App\Services;
 
 use App\Models\PixPendente;
+use Carbon\Carbon;
 use Efi\EfiPay;
+use Illuminate\Support\Str;
 
 /**
- * PIX avulso: cobrança imediata de valor livre criada pelo desenvolvedor e enviada
- * à mão ao cliente. Usa a mesma conta/chave Efi das assinaturas. O webhook genérico
- * (CallbackController::pixWebhook) já marca o txid como 'approved'; aqui só fica o
- * que é específico: gerar, regerar o QR e consultar direto na Efi.
+ * PIX avulso: cobrança de valor livre criada pelo desenvolvedor e enviada à mão ao
+ * cliente, na mesma chave Efi das assinaturas.
+ *
+ * O código é um PIX ESTÁTICO (BR Code EMV montado aqui: chave + valor + nome +
+ * cidade + txid), igual ao que o app da Efi gera. A cobrança dinâmica da API
+ * (pixCreateImmediateCharge) carrega o domínio qrcodespix.sejaefi.com.br dentro do
+ * payload e o WhatsApp a trata como link, sem o botão "Copiar código Pix" (21/12/2026).
+ *
+ * Confirmação de pagamento: webhook da Efi (pix recebido com txid) ou consulta
+ * direta em pixReceivedList filtrando pelo txid.
  */
 class PixAvulsoService
 {
-    public const EXPIRACAO_PADRAO = 86400; // 24 h
-
     private ?EfiPay $efi;
 
     /** Recebe um EfiPay pronto (testes) ou cria sob demanda com as credenciais do config. */
@@ -40,64 +46,41 @@ class PixAvulsoService
     }
 
     /**
-     * Cria a cobrança na Efi e grava em pix_pendentes (tipo 'avulso').
+     * Monta o código estático e grava em pix_pendentes (tipo 'avulso').
      *
-     * @return array{pix: PixPendente, imagem: string}
+     * @return array{pix: PixPendente}
      */
-    public function gerar(float $valor, string $descricao, ?string $nome, ?string $cpf, int $userId, int $expiracao = self::EXPIRACAO_PADRAO): array
+    public function gerar(float $valor, string $descricao, ?string $nome, ?string $cpf, int $userId): array
     {
-        $body = [
-            'calendario'         => ['expiracao' => $expiracao],
-            'valor'              => ['original' => number_format($valor, 2, '.', '')],
-            'chave'              => config('gerencianet.default_key_pix'),
-            'solicitacaoPagador' => mb_substr($descricao, 0, 140),
-        ];
-
-        // A Efi exige cpf E nome juntos quando o devedor é informado.
-        $cpf = $cpf !== null ? preg_replace('/\D/', '', $cpf) : '';
-        if ($cpf !== '' && $nome !== null && trim($nome) !== '') {
-            $body['devedor'] = ['cpf' => $cpf, 'nome' => trim($nome)];
-        }
-
-        $cobranca = $this->efi()->pixCreateImmediateCharge([], $body);
-        $qr       = $this->efi()->pixGenerateQRCode(['id' => $cobranca['loc']['id']]);
+        $txid    = self::gerarTxid();
+        $payload = self::montarPayloadEstatico(
+            (string) config('gerencianet.default_key_pix'),
+            $valor,
+            $txid,
+            (string) config('gerencianet.pix_merchant_name'),
+            (string) config('gerencianet.pix_merchant_city'),
+            $descricao
+        );
 
         $pix = PixPendente::create([
-            'txid'         => $cobranca['txid'],
+            'txid'         => $txid,
             'status'       => 'pending',
             'tipo'         => 'avulso',
             'user_id'      => $userId,
             'valor'        => $valor,
             'descricao'    => mb_substr($descricao, 0, 140),
             'pagador_nome' => $nome !== null && trim($nome) !== '' ? trim($nome) : null,
-            'loc_id'       => $cobranca['loc']['id'],
-            'copia_cola'   => self::limparCopiaCola($qr['qrcode']),
-            'expira_em'    => now()->addSeconds($expiracao),
+            'loc_id'       => null,       // estático: não há cobrança (loc) na Efi
+            'copia_cola'   => $payload,
+            'expira_em'    => null,       // estático não expira
         ]);
 
-        return ['pix' => $pix, 'imagem' => $qr['imagemQrcode']];
+        return ['pix' => $pix];
     }
 
     /**
-     * Em produção a Efi devolve o copia e cola com "https://" na frente (mesmo
-     * tratamento do TeamUserController). O payload BR Code começa em "000201".
-     */
-    public static function limparCopiaCola(?string $qrcode): string
-    {
-        return trim(preg_replace('/^\s*https?:\/\//i', '', (string) $qrcode));
-    }
-
-    /** Imagem (data URI) do QR de uma cobrança já criada. */
-    public function imagemQrcode(PixPendente $pix): string
-    {
-        $qr = $this->efi()->pixGenerateQRCode(['id' => (int) $pix->loc_id]);
-
-        return $qr['imagemQrcode'];
-    }
-
-    /**
-     * Consulta a cobrança na Efi e, se CONCLUIDA, marca como paga.
-     * Retorna o status da Efi ('CONCLUIDA', 'ATIVA', 'REMOVIDA_PELO_USUARIO_RECEBEDOR', ...).
+     * Consulta na Efi os Pix recebidos pela chave com este txid. Se houver, marca pago.
+     * Retorna 'CONCLUIDA' ou 'ATIVA' (mesmo vocabulário das cobranças, que a tela já entende).
      */
     public function verificar(PixPendente $pix): string
     {
@@ -105,37 +88,38 @@ class PixAvulsoService
             return 'CONCLUIDA';
         }
 
-        $detalhe = $this->efi()->pixDetailCharge(['txid' => $pix->txid]);
-        $status  = $detalhe['status'] ?? 'DESCONHECIDO';
+        $inicio = Carbon::parse($pix->created_at)->subMinutes(5)->utc()->format('Y-m-d\TH:i:s\Z');
+        $fim    = now()->addMinute()->utc()->format('Y-m-d\TH:i:s\Z');
 
-        if ($status === 'CONCLUIDA') {
-            self::marcarPago($pix->txid);
-            $pix->refresh();
+        $lista     = $this->efi()->pixReceivedList(['inicio' => $inicio, 'fim' => $fim, 'txid' => $pix->txid]);
+        $recebidos = $lista['pix'] ?? [];
+
+        foreach ($recebidos as $recebido) {
+            if (($recebido['txid'] ?? null) === $pix->txid) {
+                self::marcarPago($pix->txid);
+                $pix->refresh();
+
+                return 'CONCLUIDA';
+            }
         }
 
-        return $status;
+        return 'ATIVA';
     }
 
     /**
-     * Remove a cobrança na Efi (status REMOVIDA_PELO_USUARIO_RECEBEDOR) e marca
-     * 'cancelled' aqui. Só para cobrança ainda não paga: valor digitado errado etc.
+     * Descarta a cobrança aqui (status 'cancelled'). Um código estático não tem como ser
+     * revogado na Efi: se alguém ainda pagar, o webhook registra o pagamento normalmente.
+     * Antes de descartar, confere se já não foi pago.
      */
     public function cancelar(PixPendente $pix): void
     {
         if ($pix->status !== 'pending') {
-            throw new \RuntimeException('Só é possível cancelar uma cobrança pendente.');
+            throw new \RuntimeException('Só é possível descartar uma cobrança pendente.');
         }
 
-        // A Efi só aceita a remoção enquanto a cobrança está ATIVA. Se já foi paga
-        // nesse meio-tempo, registra o pagamento em vez de cancelar.
-        $detalhe = $this->efi()->pixDetailCharge(['txid' => $pix->txid]);
-        if (($detalhe['status'] ?? null) === 'CONCLUIDA') {
-            self::marcarPago($pix->txid);
-            $pix->refresh();
-            throw new \RuntimeException('Esta cobrança já foi PAGA, não dá para cancelar.');
+        if ($this->verificar($pix) === 'CONCLUIDA') {
+            throw new \RuntimeException('Esta cobrança já foi PAGA, não dá para descartar.');
         }
-
-        $this->efi()->pixUpdateCharge(['txid' => $pix->txid], ['status' => 'REMOVIDA_PELO_USUARIO_RECEBEDOR']);
 
         $pix->update(['status' => 'cancelled']);
     }
@@ -149,5 +133,70 @@ class PixAvulsoService
         PixPendente::where('txid', $txid)->where('tipo', 'avulso')->whereNull('pago_em')->update([
             'pago_em' => now(),
         ]);
+    }
+
+    /** Cobranças dinâmicas antigas vinham com "https://" na frente do payload. */
+    public static function limparCopiaCola(?string $qrcode): string
+    {
+        return trim(preg_replace('/^\s*https?:\/\//i', '', (string) $qrcode));
+    }
+
+    /** txid de QR estático: [A-Za-z0-9]{1,25}. "CF" + data/hora + aleatório = 25 chars. */
+    public static function gerarTxid(): string
+    {
+        return 'CF' . now()->format('ymdHis') . strtoupper(Str::random(11));
+    }
+
+    /**
+     * BR Code EMV de PIX estático com valor fixo e txid. Mesmo formato que o app da Efi
+     * produz (validado contra um código real: CRC F879 em 21/12/2026).
+     */
+    public static function montarPayloadEstatico(string $chave, float $valor, string $txid, string $nome, string $cidade, ?string $descricao = null): string
+    {
+        $campo = fn (string $id, string $v) => $id . str_pad((string) strlen($v), 2, '0', STR_PAD_LEFT) . $v;
+
+        $mai = $campo('00', 'BR.GOV.BCB.PIX') . $campo('01', $chave);
+        $descricao = self::ascii((string) $descricao, 99 - strlen($mai) - 4);
+        if ($descricao !== '') {
+            $mai .= $campo('02', $descricao);
+        }
+
+        $payload = $campo('00', '01')
+            . $campo('26', $mai)
+            . $campo('52', '0000')
+            . $campo('53', '986')
+            . $campo('54', number_format($valor, 2, '.', ''))
+            . $campo('58', 'BR')
+            . $campo('59', self::ascii($nome, 25))
+            . $campo('60', self::ascii($cidade, 15))
+            . $campo('62', $campo('05', substr($txid, 0, 25)))
+            . '6304';
+
+        return $payload . strtoupper(str_pad(dechex(self::crc16($payload)), 4, '0', STR_PAD_LEFT));
+    }
+
+    /** Só ASCII imprimível (sem acento), limitado ao tamanho do campo EMV. */
+    private static function ascii(string $texto, int $max): string
+    {
+        $t = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $texto) ?: $texto;
+        $t = preg_replace('/[^A-Za-z0-9 .,\-\/]/', '', $t);
+        $t = trim(preg_replace('/\s+/', ' ', $t));
+
+        return substr($t, 0, max(0, $max));
+    }
+
+    /** CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF), exigido pelo BR Code. */
+    private static function crc16(string $dados): int
+    {
+        $crc = 0xFFFF;
+        foreach (str_split($dados) as $byte) {
+            $crc ^= ord($byte) << 8;
+            for ($i = 0; $i < 8; $i++) {
+                $crc = ($crc & 0x8000) ? (($crc << 1) ^ 0x1021) : ($crc << 1);
+                $crc &= 0xFFFF;
+            }
+        }
+
+        return $crc;
     }
 }
