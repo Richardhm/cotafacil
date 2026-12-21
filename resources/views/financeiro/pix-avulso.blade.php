@@ -1,6 +1,7 @@
 <x-app-layout>
     @section('css')
-    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+    {{-- qrcode-generator 1.4.4 (MIT, Kazuhiko Arase) servido do próprio projeto: sem depender de CDN --}}
+    <script src="{{ asset('js/qrcode-generator-1.4.4.min.js') }}?v=1"></script>
     <style>
         .px-card { background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.15); border-radius: 12px; padding: 1.25rem 1.5rem; }
         .px-label { display:block; font-size: 0.78rem; font-weight: 600; color: rgba(255,255,255,0.75); margin-bottom: 4px; }
@@ -198,9 +199,15 @@
 
         // QR desenhado no navegador a partir do copia e cola (PIX estático)
         function desenharQr(imgId, payload) {
-            QRCode.toDataURL(payload, { width: 240, margin: 1, errorCorrectionLevel: 'M' })
-                .then(url => { el(imgId).src = url; })
-                .catch(e => { console.error(e); el(imgId).alt = 'Erro ao desenhar o QR'; });
+            try {
+                const qr = qrcode(0, 'M');   // 0 = tamanho automático
+                qr.addData(payload, 'Byte');
+                qr.make();
+                el(imgId).src = qr.createDataURL(6, 2);
+            } catch (e) {
+                console.error(e);
+                el(imgId).alt = 'Erro ao desenhar o QR: ' + e.message;
+            }
         }
 
         // ---- Máscara de centavos (igual app de banco): "2990" -> "29,90"
