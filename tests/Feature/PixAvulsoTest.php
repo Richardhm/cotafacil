@@ -78,7 +78,7 @@ test('gerar cria a cobranca na Efi com valor livre e grava pix_pendentes tipo av
     $efi->shouldReceive('pixGenerateQRCode')
         ->once()
         ->with(['id' => 4242])
-        ->andReturn(['qrcode' => '00020126...COPIACOLA', 'imagemQrcode' => 'data:image/png;base64,AAA']);
+        ->andReturn(['qrcode' => 'https://00020126...COPIACOLA', 'imagemQrcode' => 'data:image/png;base64,AAA']); // producao vem com https:// na frente
 
     $resp = $this->actingAs($dev)->postJson('/financeiro/pix-avulso', [
         'valor'     => '500.00',
@@ -210,7 +210,7 @@ test('webhook da Efi marca o avulso como pago e registra a hora', function () {
 
 test('qrcode regera a imagem pelo loc_id e devolve o copia e cola gravado', function () {
     $dev = desenvolvedor();
-    $pix = avulsoPendente();
+    $pix = avulsoPendente(['copia_cola' => 'https://00020126...5802BR...6304ABCD']); // gravado antes da limpeza
     $efi = efiFalsa();
     $efi->shouldReceive('pixGenerateQRCode')->once()->with(['id' => 777])->andReturn(['qrcode' => 'x', 'imagemQrcode' => 'data:image/png;base64,QR']);
 

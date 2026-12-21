@@ -65,7 +65,7 @@ class PixAvulsoController extends Controller
             'id'        => $resultado['pix']->id,
             'txid'      => $resultado['pix']->txid,
             'imagem'    => $resultado['imagem'],
-            'copiacola' => $resultado['pix']->copia_cola,
+            'copiacola' => PixAvulsoService::limparCopiaCola($resultado['pix']->copia_cola),
             'valor_fmt' => 'R$ ' . number_format((float) $resultado['pix']->valor, 2, ',', '.'),
             'expira_em' => $resultado['pix']->expira_em?->format('d/m/Y H:i'),
         ]);
@@ -121,7 +121,7 @@ class PixAvulsoController extends Controller
         return response()->json([
             'success'   => true,
             'imagem'    => $imagem,
-            'copiacola' => $pix->copia_cola,
+            'copiacola' => PixAvulsoService::limparCopiaCola($pix->copia_cola), // cobranças antigas podem ter o https:// gravado
             'valor_fmt' => 'R$ ' . number_format((float) $pix->valor, 2, ',', '.'),
             'descricao' => $pix->descricao,
         ]);

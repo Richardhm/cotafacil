@@ -71,11 +71,20 @@ class PixAvulsoService
             'descricao'    => mb_substr($descricao, 0, 140),
             'pagador_nome' => $nome !== null && trim($nome) !== '' ? trim($nome) : null,
             'loc_id'       => $cobranca['loc']['id'],
-            'copia_cola'   => $qr['qrcode'],
+            'copia_cola'   => self::limparCopiaCola($qr['qrcode']),
             'expira_em'    => now()->addSeconds($expiracao),
         ]);
 
         return ['pix' => $pix, 'imagem' => $qr['imagemQrcode']];
+    }
+
+    /**
+     * Em produção a Efi devolve o copia e cola com "https://" na frente (mesmo
+     * tratamento do TeamUserController). O payload BR Code começa em "000201".
+     */
+    public static function limparCopiaCola(?string $qrcode): string
+    {
+        return trim(preg_replace('/^\s*https?:\/\//i', '', (string) $qrcode));
     }
 
     /** Imagem (data URI) do QR de uma cobrança já criada. */
