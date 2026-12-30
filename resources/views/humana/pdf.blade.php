@@ -135,11 +135,13 @@
     </table>
 
     @if ($temCombos)
-        <div class="legenda">
-            <b class="navy">Valor Saúde</b> = plano sem odonto &nbsp;•&nbsp;
-            <b class="navy">Combo Essencial</b> = saúde + odonto de urgência/emergência e prevenção &nbsp;•&nbsp;
-            <b class="navy">Combo Odonto Pleno</b> = saúde + odonto completo.
-        </div>
+        {{-- Legenda só com as colunas que o documento tem (SÊNIOR não tem Essencial) --}}
+        @php
+            $legenda = ['<b class="navy">Valor Saúde</b> = plano sem odonto'];
+            if (isset($produtos['essencial'])) $legenda[] = '<b class="navy">Combo Essencial</b> = saúde + odonto de urgência/emergência e prevenção';
+            if (isset($produtos['pleno']))     $legenda[] = '<b class="navy">Combo Odonto Pleno</b> = saúde + odonto completo';
+        @endphp
+        <div class="legenda">{!! implode(' &nbsp;•&nbsp; ', $legenda) !!}.</div>
     @endif
 
     @if ($gradeCopay)

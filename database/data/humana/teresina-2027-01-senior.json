@@ -1,0 +1,45 @@
+{
+    "descricao": "HUMANA SÊNIOR TERESINA (PF, a partir de 49 anos) — plano NOVO na tabela JANEIRO 2027 (PDF Humana_PI_PF_JANEIRO 2027, páginas 25 e 26, enviado pela Evelly em 30/12/2026; ela confirmou em 30/12 16:33 que é novo e pediu para incluir). Só coparticipação Básica, Enfermaria (CP HUMANA SENIOR TERESINA I/F QC, ANS 508.944/26-1) e Apartamento (I/F QP, ANS 508.944/26-3). Três faixas: 49-53 e 54-58 com o mesmo valor, e 59 ou mais; não existe preço abaixo de 49 anos (faixas_parciais). Valor Saúde + Combo Odonto Pleno; sem Combo Essencial. Segmentação Ambulatorial + Hospitalar sem obstetrícia, abrangência Grupo de Municípios (MA/PI). Coparticipação própria (grade SÊNIOR: tudo isento, Terapias Grupo 3 = 40% com limitador de R$ 50,00) — fica no código do HumanaController/index.blade. Este JSON cria o plano (chave 'planos') e as 2 tabelas no mesmo comando: php artisan humana:importar database/data/humana/teresina-2027-01-senior.json (esperado: 1 plano novo | 2 tabelas novas | 6 preços novos; rodar de novo = tudo igual).",
+    "vigencia_inicio": "2027-01-01",
+    "vigencia_fim": "2027-01-31",
+    "planos": [
+        {
+            "nome": "SÊNIOR TERESINA",
+            "contratacao": "pf",
+            "linha": "SENIOR",
+            "obstetricia": false,
+            "segmentacao": "Ambulatorial + Hospitalar",
+            "abrangencia": "Grupo de Municípios (MA/PI) • a partir de 49 anos",
+            "ordem": 6,
+            "ativo": true
+        }
+    ],
+    "tabelas": [
+        {
+            "fonte": "PDF PF pg25 - HUMANA SÊNIOR TERESINA (ANS 508.944/26-1) enfermaria/basica",
+            "plano_ref": "pf/SENIOR",
+            "acomodacao": "enfermaria",
+            "coparticipacao": "basica",
+            "registro_ans": "508.944/26-1",
+            "faixas_parciais": true,
+            "precos": {
+                "8":  [708.63, null, 690.99],
+                "9":  [708.63, null, 690.99],
+                "10": [1146.14, null, 1102.96]
+            }
+        },
+        {
+            "fonte": "PDF PF pg26 - HUMANA SÊNIOR TERESINA (ANS 508.944/26-3) apartamento/basica",
+            "plano_ref": "pf/SENIOR",
+            "acomodacao": "apartamento",
+            "coparticipacao": "basica",
+            "registro_ans": "508.944/26-3",
+            "faixas_parciais": true,
+            "precos": {
+                "8":  [896.96, null, 868.33],
+                "9":  [896.96, null, 868.33],
+                "10": [1450.74, null, 1389.78]
+            }
+        }
+    ]
+}

@@ -134,6 +134,19 @@ class HumanaController extends Controller
         ['Internação', 'Isento'],
     ];
 
+    // HUMANA SÊNIOR TERESINA (PF 49+, só Básica): grade própria da página 25 do
+    // PDF de JANEIRO 2027 — igual à Básica comum, mas o limitador do Grupo 3 é R$ 50,00.
+    private const COPAY_BASICA_SENIOR = [
+        ['Consulta eletiva', 'Isento'],
+        ['Consulta em hospital (pronto-socorro)', 'Isento'],
+        ['Exames simples', 'Isento'],
+        ['Exames especiais', 'Isento'],
+        ['Terapias — Grupo 1', 'Isento'],
+        ['Terapias — Grupo 2', 'Isento'],
+        ['Terapias — Grupo 3', '40% com limitador de R$ 50,00'],
+        ['Internação', 'Isento'],
+    ];
+
     // Colunas de produto exibíveis no documento (pedido da usuária: poder
     // escolher UMA, como escolhe acomodação/copay — 'todos' = as 3 juntas)
     private const PRODUTOS = [
@@ -200,7 +213,19 @@ class HumanaController extends Controller
             ->where('coparticipacao', $copay)
             ->firstOrFail();   // combinação inválida = 404, não documento errado
 
-        $grupoCopay = in_array($plano->linha, ['VITAL', 'AMBULATORIAL']) ? 'vital' : 'superior';
+        $grupoCopay  = in_array($plano->linha, ['VITAL', 'AMBULATORIAL']) ? 'vital' : 'superior';
+        $gradeBasica = $plano->linha === 'SENIOR' ? self::COPAY_BASICA_SENIOR : self::COPAY_BASICA;
+
+        // Plano que não cobre todas as faixas (SÊNIOR: só 49+): vida numa faixa sem
+        // preço = pedido inválido, não documento com faixa faltando em silêncio.
+        $faixasSemPreco = function (HumanaTabela $tabela) use ($vidas): array {
+            $comPreco = $tabela->precos->pluck('humana_faixa_etaria_id')->map(fn ($id) => (int) $id)->all();
+            return $vidas->keys()->map(fn ($id) => (int) $id)->diff($comPreco)->values()->all();
+        };
+        $erroFaixas = fn (array $ids) => response()->json([
+            'error' => 'Este plano não tem preço para a(s) faixa(s) etária(s) informada(s): ' .
+                       HumanaFaixaEtaria::whereIn('id', $ids)->orderBy('id')->pluck('nome')->implode(', ') . '.',
+        ], 422);
         $ajustarGrade = function (array $grade) use ($plano): array {
             if ($plano->linha !== 'AMBULATORIAL') {
                 return $grade;
@@ -245,6 +270,9 @@ class HumanaController extends Controller
                 }
             }
 
+            if ($ids = $faixasSemPreco($combos['completa/apartamento'])) {
+                return $erroFaixas($ids);
+            }
             [$linhasBase] = $montar($combos['completa/apartamento']);   // faixa + qtd
             $precosPorCombo = [];
             $totaisPorCombo = [];
@@ -277,7 +305,7 @@ class HumanaController extends Controller
                 'totaisPorCombo'  => $totaisPorCombo,
                 'totalVidas'      => $vidas->sum(),
                 'gradeCompleta'   => $ajustarGrade(self::COPAY_COMPLETA[$grupoCopay]),
-                'gradeBasica'     => $ajustarGrade(self::COPAY_BASICA),
+                'gradeBasica'     => $ajustarGrade($gradeBasica),
                 'corretor'        => ['nome' => auth()->user()->name, 'celular' => auth()->user()->phone],
                 'geradoEm'        => now()->format('d/m/Y'),
             ])->render();
@@ -290,6 +318,9 @@ class HumanaController extends Controller
             // Completa e Básica lado a lado — só existe onde há as duas
             $tabelaCompleta = $buscarTabela('completa');
             $tabelaBasica   = $buscarTabela('basica');
+            if ($ids = $faixasSemPreco($tabelaCompleta)) {
+                return $erroFaixas($ids);
+            }
             [$linhasCompleta, $totaisCompleta] = $montar($tabelaCompleta);
             [, $totaisBasica] = $montar($tabelaBasica);
             $precosBasica = [];
@@ -317,7 +348,7 @@ class HumanaController extends Controller
                 'totaisBasica'    => $totaisBasica,
                 'totalVidas'      => $vidas->sum(),
                 'gradeCompleta'   => $ajustarGrade(self::COPAY_COMPLETA[$grupoCopay]),
-                'gradeBasica'     => $ajustarGrade(self::COPAY_BASICA),
+                'gradeBasica'     => $ajustarGrade($gradeBasica),
                 'corretor'        => ['nome' => auth()->user()->name, 'celular' => auth()->user()->phone],
                 'geradoEm'        => now()->format('d/m/Y'),
             ])->render();
@@ -328,20 +359,28 @@ class HumanaController extends Controller
             $pdf = PDFFile::loadHTML($view)->setPaper('a4', $orientacao);
         } else {
             $tabela = $buscarTabela($dados['coparticipacao']);
+            if ($ids = $faixasSemPreco($tabela)) {
+                return $erroFaixas($ids);
+            }
             [$linhas, $totais] = $montar($tabela);
 
-            $temCombos = $tabela->coparticipacao !== 'nao_se_aplica';
-            if (!$temCombos) {
-                $produtos = ['saude' => self::PRODUTOS['saude']];   // REFERÊNCIA só tem saúde
-            } elseif ($produto === 'todos') {
-                $produtos = self::PRODUTOS;
-            } else {
-                $produtos = [$produto => self::PRODUTOS[$produto]];
+            // Produtos = colunas que a tabela realmente tem: REFERÊNCIA só saúde;
+            // SÊNIOR saúde + pleno (sem Essencial); os demais, os três.
+            $disponiveis = ['saude' => self::PRODUTOS['saude']];
+            if ($tabela->precos->contains(fn ($p) => $p->valor_combo_essencial !== null)) {
+                $disponiveis['essencial'] = self::PRODUTOS['essencial'];
             }
+            if ($tabela->precos->contains(fn ($p) => $p->valor_combo_pleno !== null)) {
+                $disponiveis['pleno'] = self::PRODUTOS['pleno'];
+            }
+            $temCombos = count($disponiveis) > 1;
+            $produtos = ($produto === 'todos' || !isset($disponiveis[$produto]))
+                ? $disponiveis
+                : [$produto => $disponiveis[$produto]];
 
             $gradeCopay = match ($tabela->coparticipacao) {
                 'completa' => $ajustarGrade(self::COPAY_COMPLETA[$grupoCopay]),
-                'basica'   => $ajustarGrade(self::COPAY_BASICA),
+                'basica'   => $ajustarGrade($gradeBasica),
                 default    => null,
             };
 

@@ -119,6 +119,8 @@
                 <div class="mt-2 text-center text-white text-xs">
                     Total de vidas: <span id="total-vidas" class="font-bold">0</span>
                 </div>
+                {{-- Plano que não cobre todas as faixas (SÊNIOR 49+): as faixas sem preço ficam travadas --}}
+                <div id="aviso-faixas" class="mt-1 text-center text-xs text-yellow-200 font-semibold hidden"></div>
 
                 <div id="status-calculo" class="mt-1 text-center text-xs text-white opacity-0 transition-opacity duration-300">
                     Atualizando...
@@ -143,8 +145,9 @@
         const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 
         // Grade de coparticipação (páginas 3 dos PDFs). Grupo 'vital' = VITAL e
-        // AMBULATORIAL; 'superior' = IDEAL, SUPERIOR, SUPERIOR R2 e PREMIUM.
-        // Básica é igual para todos. REFERÊNCIA não tem copay (grade oculta).
+        // AMBULATORIAL; 'superior' = IDEAL, SUPERIOR, SUPERIOR R2 e PREMIUM;
+        // 'senior' = HUMANA SÊNIOR TERESINA (só Básica, limitador do Grupo 3 = R$ 50).
+        // Básica é igual para todos os outros. REFERÊNCIA não tem copay (grade oculta).
         const COPAY_GRADES = {
             completa: {
                 vital: [
@@ -168,21 +171,40 @@
                     ['Internação', 'Isento'],
                 ],
             },
-            basica: [
-                ['Consulta eletiva', 'Isento'],
-                ['Consulta em hospital (pronto-socorro)', 'Isento'],
-                ['Exames simples', 'Isento'],
-                ['Exames especiais', 'Isento'],
-                ['Terapias — Grupo 1', 'Isento'],
-                ['Terapias — Grupo 2', 'Isento'],
-                ['Terapias — Grupo 3', '40% com limitador de R$ 70,00'],
-                ['Internação', 'Isento'],
-            ],
+            basica: {
+                padrao: [
+                    ['Consulta eletiva', 'Isento'],
+                    ['Consulta em hospital (pronto-socorro)', 'Isento'],
+                    ['Exames simples', 'Isento'],
+                    ['Exames especiais', 'Isento'],
+                    ['Terapias — Grupo 1', 'Isento'],
+                    ['Terapias — Grupo 2', 'Isento'],
+                    ['Terapias — Grupo 3', '40% com limitador de R$ 70,00'],
+                    ['Internação', 'Isento'],
+                ],
+                senior: [
+                    ['Consulta eletiva', 'Isento'],
+                    ['Consulta em hospital (pronto-socorro)', 'Isento'],
+                    ['Exames simples', 'Isento'],
+                    ['Exames especiais', 'Isento'],
+                    ['Terapias — Grupo 1', 'Isento'],
+                    ['Terapias — Grupo 2', 'Isento'],
+                    ['Terapias — Grupo 3', '40% com limitador de R$ 50,00'],
+                    ['Internação', 'Isento'],
+                ],
+            },
         };
 
         function grupoCopay(linha) {
             if (linha === 'REFERENCIA') return null;
+            if (linha === 'SENIOR') return 'senior';
             return (linha === 'VITAL' || linha === 'AMBULATORIAL') ? 'vital' : 'superior';
+        }
+        function gradeCopay(linha, copay) {
+            const grupo = grupoCopay(linha);
+            if (!grupo || copay === 'nao_se_aplica') return null;
+            if (copay === 'completa') return COPAY_GRADES.completa[grupo] || null;
+            return COPAY_GRADES.basica[grupo] || COPAY_GRADES.basica.padrao;
         }
 
         // ---------- Estado ----------
@@ -221,6 +243,36 @@
         function atualizarTotalVidas() {
             const total = Object.values(getVidas()).reduce((a, b) => a + b, 0);
             $('#total-vidas').text(total);
+        }
+
+        // Faixas que o plano escolhido realmente cobre (união das tabelas dele).
+        // SÊNIOR só tem 49-53, 54-58 e 59+: as outras ficam zeradas e travadas,
+        // para o corretor não digitar vida onde não existe preço.
+        function faixasDoPlano() {
+            const ids = new Set();
+            (planoAtual ? planoAtual.tabelas : []).forEach(t =>
+                Object.keys(t.precos).forEach(id => ids.add(parseInt(id))));
+            return ids;
+        }
+        function aplicarFaixasDisponiveis() {
+            const disponiveis = faixasDoPlano();
+            let zerou = false;
+            for (const [faixaId, inputId] of Object.entries(MAPA_INPUTS)) {
+                const ok = disponiveis.has(parseInt(faixaId));
+                const $input = $('#' + inputId);
+                const $box = $input.closest('.faixa-etaria-buttons');
+                if (!ok && (parseInt($input.val()) || 0) > 0) { $input.val(0); zerou = true; }
+                $input.prop('disabled', !ok);
+                $box.find('button').prop('disabled', !ok);
+                // CSS inline de propósito: classe nova do Tailwind não existe no build de produção
+                $box.css({ opacity: ok ? '' : '0.35', cursor: ok ? '' : 'not-allowed' });
+                $box.closest('.mb-2').find('span').first().css('opacity', ok ? '' : '0.5');
+            }
+            const todas = disponiveis.size >= Object.keys(MAPA_INPUTS).length;
+            const nomes = (planoAtual.faixas || []).filter(f => disponiveis.has(f.id)).map(f => f.nome);
+            $('#aviso-faixas').toggleClass('hidden', todas)
+                .text(todas ? '' : 'Este plano só aceita vidas nas faixas ' + nomes.join(', ') + '. As demais ficam travadas.');
+            if (zerou) atualizarTotalVidas();
         }
 
         // ---------- Contratação e linha ----------
@@ -297,6 +349,17 @@
             if (!planoAtual) return;
             const plano = planoAtual.plano;
             const tabela = tabelaSelecionada();
+            aplicarFaixasDisponiveis();
+
+            // Colunas = o que a tabela realmente tem (não presume que a faixa 1 existe:
+            // SÊNIOR começa na 8). REFERÊNCIA só saúde; SÊNIOR saúde + pleno; demais, os 3.
+            const precosLista = Object.values(tabela.precos);
+            const temEssencial = precosLista.some(p => p.essencial !== null);
+            const temPleno = precosLista.some(p => p.pleno !== null);
+            const temCombos = temEssencial || temPleno;
+            const produtosDisponiveis = PRODUTOS.filter(([v]) =>
+                v === 'todos' || v === 'saude' || (v === 'essencial' && temEssencial) || (v === 'pleno' && temPleno));
+            if (!produtosDisponiveis.some(([v]) => v === selProduto)) selProduto = 'todos';
 
             $('#titulo-plano').text((contratacao === 'pf' ? 'PF' : 'PME') + ' — ' + plano.nome);
             $('#subtitulo-plano').text(plano.segmentacao + ' • ' + plano.abrangencia);
@@ -329,10 +392,9 @@
                 });
             }
             // Pills de produto (pedido da usuária) — só onde os combos existem
-            const temCombosPlano = tabela.precos['1'].essencial !== null;
-            if (temCombosPlano) {
+            if (temCombos) {
                 html += '<span class="text-xs opacity-75 ml-2">Produto:</span>';
-                PRODUTOS.forEach(([valor, rotulo]) => {
+                produtosDisponiveis.forEach(([valor, rotulo]) => {
                     html += pillHtml(valor === selProduto, rotulo, 'produto', valor);
                 });
             }
@@ -361,15 +423,14 @@
 
             // Tabela de valores
             const vidas = getVidas();
-            const faixasComVidas = planoAtual.faixas.filter(f => vidas[f.id] > 0);
-            const temCombos = tabela.precos['1'].essencial !== null;
+            const faixasComVidas = planoAtual.faixas.filter(f => vidas[f.id] > 0 && tabela.precos[f.id]);
 
             if (faixasComVidas.length === 0) {
                 html += '<p class="text-sm opacity-80 mt-2">Informe a quantidade de vidas por faixa etária para calcular.</p>';
             } else {
-                let colunas = temCombos
-                    ? [['saude', 'Valor Saúde'], ['essencial', 'Combo Essencial'], ['pleno', 'Combo Odonto Pleno']]
-                    : [['saude', 'Valor Saúde']];
+                let colunas = [['saude', 'Valor Saúde']];
+                if (temEssencial) colunas.push(['essencial', 'Combo Essencial']);
+                if (temPleno) colunas.push(['pleno', 'Combo Odonto Pleno']);
                 if (temCombos && selProduto !== 'todos') {
                     colunas = colunas.filter(([chave]) => chave === selProduto);
                 }
@@ -419,9 +480,10 @@
                 html += '</tbody></table></div>';
 
                 if (temCombos) {
-                    html += '<p class="text-[11px] opacity-70 mt-2">' +
-                            'Valor Saúde = plano sem odonto • Combo Essencial = saúde + odonto de urgência/emergência e prevenção • ' +
-                            'Combo Odonto Pleno = saúde + odonto completo.</p>';
+                    const legenda = ['Valor Saúde = plano sem odonto'];
+                    if (temEssencial) legenda.push('Combo Essencial = saúde + odonto de urgência/emergência e prevenção');
+                    if (temPleno) legenda.push('Combo Odonto Pleno = saúde + odonto completo');
+                    html += '<p class="text-[11px] opacity-70 mt-2">' + legenda.join(' • ') + '.</p>';
                 }
 
                 html += '<div class="flex flex-wrap gap-2 mt-3">' +
@@ -448,9 +510,8 @@
             }
 
             // Grade de coparticipação
-            const grupo = grupoCopay(plano.linha);
-            if (grupo && selCopay !== 'nao_se_aplica') {
-                const grade = selCopay === 'completa' ? COPAY_GRADES.completa[grupo] : COPAY_GRADES.basica;
+            const grade = gradeCopay(plano.linha, selCopay);
+            if (grade) {
                 html += '<details class="mt-3 text-xs"><summary class="cursor-pointer font-semibold opacity-90">' +
                         'Taxas de coparticipação (' + (selCopay === 'completa' ? 'Completa' : 'Básica') + ')</summary>' +
                         '<table class="mt-2 w-full max-w-xl">';

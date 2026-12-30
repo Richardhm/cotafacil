@@ -284,4 +284,73 @@ class HumanaModuleTest extends TestCase
         $this->assertSame(40, HumanaTabela::count());
         $this->assertSame(400, HumanaPreco::count());
     }
+    /**
+     * HUMANA SÊNIOR TERESINA (30/12/2026): plano novo criado pelo próprio JSON
+     * ('planos' + 'plano_ref'), só 3 faixas (faixas_parciais), sem Essencial.
+     * Vida em faixa sem preço = 422; PDF sai com as colunas Saúde + Pleno.
+     */
+    public function test_senior_plano_parcial_importa_cota_e_recusa_faixa_sem_preco(): void
+    {
+        $this->prepararCatalogo();
+        Artisan::call('humana:importar', ['arquivo' => 'teresina-2027-01-senior.json']);
+        $this->assertSame(42, HumanaTabela::count());
+        $this->assertSame(406, HumanaPreco::count());
+
+        // Idempotente também com plano novo e faixas parciais
+        Artisan::call('humana:importar', ['arquivo' => 'teresina-2027-01-senior.json']);
+        $this->assertSame(42, HumanaTabela::count());
+        $this->assertSame(406, HumanaPreco::count());
+
+        $senior = \App\Models\Humana\HumanaPlano::where('linha', 'SENIOR')->firstOrFail();
+        $this->assertSame('pf', $senior->contratacao);
+        $this->assertFalse($senior->obstetricia);
+
+        $user = $this->usuarioComAssinatura();
+        $this->liberarHumana($user);
+
+        // Tela lista o plano novo na PF
+        $this->actingAs($user)->get('/humanas')->assertOk()->assertSee('SÊNIOR TERESINA');
+
+        // Preços: 2 tabelas (enf/apto Básica), só faixas 8-10, pleno presente e essencial nulo
+        $resposta = $this->actingAs($user)->post('/humanas/precos', ['plano_id' => $senior->id])->assertOk()->json();
+        $this->assertCount(2, $resposta['tabelas']);
+        $apto = collect($resposta['tabelas'])->firstWhere('acomodacao', 'apartamento');
+        $this->assertSame('basica', $apto['coparticipacao']);
+        $this->assertSame([8, 9, 10], array_map('intval', array_keys($apto['precos'])));
+        $this->assertSame(1450.74, $apto['precos']['10']['saude']);
+        $this->assertSame(1389.78, $apto['precos']['10']['pleno']);
+        $this->assertNull($apto['precos']['10']['essencial']);
+        $this->assertSame('508.944/26-3', $apto['registro_ans']);
+
+        // Vida numa faixa que o plano não cobre (0-18) = 422 com o nome da faixa
+        $this->actingAs($user)->post('/humanas/gerar', [
+            'plano_id' => $senior->id, 'acomodacao' => 'apartamento', 'coparticipacao' => 'basica',
+            'faixas' => [1 => 1, 10 => 1], 'tipo_documento' => 'pdf',
+        ])->assertStatus(422)->assertJsonFragment(['error' => 'Este plano não tem preço para a(s) faixa(s) etária(s) informada(s): 00 a 18.']);
+
+        // Documento válido: 2 vidas 49-53 + 1 vida 59+ no apartamento
+        $view = null;
+        view()->composer('humana.pdf', function ($v) use (&$view) { $view = $v->getData(); });
+        $pdf = $this->actingAs($user)->post('/humanas/gerar', [
+            'plano_id' => $senior->id, 'acomodacao' => 'apartamento', 'coparticipacao' => 'basica',
+            'faixas' => [8 => 2, 10 => 1], 'tipo_documento' => 'pdf',
+        ]);
+        $pdf->assertOk();
+        $this->assertStringStartsWith('%PDF', $pdf->getContent());
+        $this->assertSame(['saude', 'pleno'], array_keys($view['produtos']));   // sem Essencial
+        $this->assertTrue($view['temCombos']);
+        $this->assertEqualsWithDelta(896.96 * 2 + 1450.74, $view['totais']['saude'], 0.001);
+        $this->assertEqualsWithDelta(868.33 * 2 + 1389.78, $view['totais']['pleno'], 0.001);
+        $this->assertContains(['Terapias — Grupo 3', '40% com limitador de R$ 50,00'], $view['gradeCopay']);   // grade própria
+
+        // Os planos antigos continuam exigindo as 10 faixas (sem a flag o importador recusa)
+        $tmp = tempnam(sys_get_temp_dir(), 'hum') . '.json';
+        file_put_contents($tmp, json_encode(['tabelas' => [[
+            'fonte' => 'teste', 'plano_id' => 1, 'acomodacao' => 'enfermaria', 'coparticipacao' => 'completa',
+            'precos' => ['8' => [1, null, null]],
+        ]]]));
+        $this->assertSame(1, Artisan::call('humana:importar', ['arquivo' => $tmp]));
+        $this->assertStringContainsString('esperava as faixas 1..10', Artisan::output());
+        @unlink($tmp);
+    }
 }
