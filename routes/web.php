@@ -242,6 +242,20 @@ Route::middleware(['auth'])->group(function () {
     });
     /********* Fim Importação Assistida **************/
 
+    /********* Importação automática Hapvida (PDFs de preço) **************/
+    Route::middleware(['apenasDesenvolvedores'])->prefix('hapvida-importacao')->name('hapvida-importacao.')->group(function () {
+        Route::get('/',                                [\App\Http\Controllers\HapvidaImportacaoController::class, 'index'])->name('index');
+        Route::post('/upload',                         [\App\Http\Controllers\HapvidaImportacaoController::class, 'upload'])->name('upload');
+        Route::get('/{importacao}',                    [\App\Http\Controllers\HapvidaImportacaoController::class, 'show'])->name('show')->whereNumber('importacao');
+        Route::post('/{importacao}/cidade',            [\App\Http\Controllers\HapvidaImportacaoController::class, 'cidade'])->name('cidade');
+        Route::post('/{importacao}/gravar',            [\App\Http\Controllers\HapvidaImportacaoController::class, 'gravar'])->name('gravar');
+        Route::post('/{importacao}/desfazer',          [\App\Http\Controllers\HapvidaImportacaoController::class, 'desfazer'])->name('desfazer');
+        Route::get('/{importacao}/sql',                [\App\Http\Controllers\HapvidaImportacaoController::class, 'sql'])->name('sql');
+        Route::get('/{importacao}/sql-reversao',       [\App\Http\Controllers\HapvidaImportacaoController::class, 'sqlReversao'])->name('sql-reversao');
+        Route::delete('/{importacao}',                 [\App\Http\Controllers\HapvidaImportacaoController::class, 'destroy'])->name('destroy');
+    });
+    /********* Fim Importação automática Hapvida **************/
+
 
     /************Gerenciar************************/
     Route::get("/gerenciamento", [GerenciadorController::class, 'index'])->name('gerenciamento.index')->middleware(['apenasAdministradores','check']);

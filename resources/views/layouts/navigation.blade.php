@@ -131,6 +131,15 @@
                         <span class="hapvida-ss-arrow">➜</span>
                     </a>
 
+                    @if (Auth::user()->isDesenvolvedor())
+                        <a href="{{ route('hapvida-importacao.index') }}"
+                           title="Importação automática das tabelas Hapvida (PDFs de preço)"
+                           class="text-white flex items-center gap-1 px-3 py-1.5 rounded-full text-sm font-bold mr-2"
+                           style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.35);">
+                            Importar Hapvida
+                        </a>
+                    @endif
+
                     @if (Auth::user()->temAcessoHumana())
                         <a href="{{ route('humanas.index') }}"
                            title="Cotação Humana — Teresina (PI)"
